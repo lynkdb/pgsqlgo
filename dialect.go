@@ -1,4 +1,4 @@
-// Copyright 2018 Eryx <evorui аt gmail dοt com>, All rights reserved.
+// Copyright 2018 Eryx <evorui аt gmail dοt cοm>, All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -19,13 +19,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/lynkdb/iomix/rdb"
-	"github.com/lynkdb/iomix/rdb/modeler"
+	"github.com/lynkdb/lynkapi/go/lynktable"
+	"github.com/lynkdb/lynkapi/go/lynktable/modeler"
 )
 
 const (
-	dialectQuote       = `"`
-	dialectDatetimeFmt = "2006-01-02 15:04:05 -0700 MST"
+	dialectQuote = `"`
 )
 
 // Numeric Types
@@ -48,37 +47,47 @@ const (
 // text	variable unlimited length
 
 var dialectColumnTypes = map[string]string{
-	"bool":            "bool",
-	"string":          "varchar(%v)",
+	"bool": "boolean",
+
+	"varchar":   "varchar",
+	"varchar[]": "varchar[]",
+	"text":      "text",
+	"text[]":    "text[]",
+	"json":      "jsonb",
+	"bytes":     "bytea",
+
+	"date":     "date",
+	"datetime": "timestamp with time zone",
+
+	"int8":     "smallint",
+	"int16":    "smallint",
+	"int32":    "integer",
+	"int64":    "bigint",
+	"int16[]":  "smallint[]",
+	"int32[]":  "integer[]",
+	"int64[]":  "bigint[]",
+
+	"uint8":    "smallint",
+	"uint16":   "integer",
+	"uint32":   "bigint",
+	"uint64":   "bigint",
+	"uint16[]": "integer[]",
+	"uint32[]": "bigint[]",
+
+	"float32":    "real",
+	"float64":    "double precision",
+	"float32[]":  "real[]",
+	"float64[]":  "double precision[]",
+
+	"decimal": "numeric",
+
+	// legacy logical types kept for schemas authored before lynktable
+	"string":          "varchar",
 	"string-text":     "text",
-	"date":            "date",
-	"datetime":        "timestamp with time zone",
-	"int8":            "smallint",
-	"int16":           "smallint",
-	"int32":           "integer",
-	"int64":           "bigint",
-	"uint8":           "smallint",
-	"uint16":          "integer",
-	"uint32":          "bigint",
-	"uint64":          "bigint",
-	"float64":         "double precision",
-	"float64-decimal": "numeric(%v, %v)",
-	"bytes":           "BYTEA",
+	"float64-decimal": "numeric",
 }
 
-func dialectColumnTypeFix(col *modeler.Column) {
-
-	if strings.HasPrefix(col.Type, "uint") {
-		col.Type = col.Type[1:]
-	}
-	if col.Type == "int8" {
-		col.Type = "int16"
-	}
-
-	col.Fix()
-}
-
-func dialectColumnTypeFmt(table_name string, col *modeler.Column) string {
+func dialectColumnTypeFmt(col *modeler.Column) string {
 
 	sql, ok := dialectColumnTypes[col.Type]
 	if !ok {
@@ -88,10 +97,13 @@ func dialectColumnTypeFmt(table_name string, col *modeler.Column) string {
 	col.Fix()
 
 	switch col.Type {
-	case "string":
-		sql = fmt.Sprintf(sql, col.Length)
 
-	case "float64-decimal":
+	case "varchar", "string":
+		if col.Length != "" {
+			sql = fmt.Sprintf("%s(%s)", sql, col.Length)
+		}
+
+	case "decimal", "float64-decimal":
 		lens := strings.Split(col.Length, ",")
 		if lens[0] == "" {
 			lens[0] = "10"
@@ -99,14 +111,14 @@ func dialectColumnTypeFmt(table_name string, col *modeler.Column) string {
 		if len(lens) < 2 {
 			lens = append(lens, "2")
 		}
-		sql = fmt.Sprintf(sql, lens[0], lens[1])
+		sql = fmt.Sprintf("%s(%s, %s)", sql, lens[0], lens[1])
 	}
 
 	return sql
 }
 
 var dialectStmts = map[string]string{
-	"insertIgnore": "INSERT INTO %s (%s) VALUES (%s) ON CONFLICT DO NOTHING", // >= v9.5
+	"igsert": "INSERT INTO %s (%s) VALUES (%s) ON CONFLICT DO NOTHING", // >= v9.5
 }
 
 var dialectAllowFuncs = map[string]bool{
@@ -169,7 +181,7 @@ func dialectQuoteStr(name string) string {
 }
 
 type Dialect struct {
-	rdb.Base
+	*lynktable.Base
 	dbName string
 }
 
@@ -177,24 +189,20 @@ func (dc *Dialect) DBName() string {
 	return dc.dbName
 }
 
-func (dc *Dialect) Modeler() (modeler.Modeler, error) {
+func (dc *Dialect) Modeler() modeler.Modeler {
 	return &DialectModeler{
 		base: dc,
-	}, nil
+	}
 }
 
 func (dc *Dialect) QuoteStr(str string) string {
 	return dialectQuote + str + dialectQuote
 }
 
-func (dc *Dialect) NewFilter() rdb.Filter {
+func (dc *Dialect) NewFilter() lynktable.Filter {
 	return NewFilter()
 }
 
-func (dc *Dialect) NewQueryer() rdb.Queryer {
+func (dc *Dialect) NewQueryer() lynktable.Queryer {
 	return NewQueryer()
-}
-
-func (dc *Dialect) Close() {
-	dc.Base.Close()
 }

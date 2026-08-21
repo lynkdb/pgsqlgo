@@ -1,4 +1,4 @@
-// Copyright 2018 Eryx <evorui аt gmail dοt com>, All rights reserved.
+// Copyright 2018 Eryx <evorui аt gmail dοt cοm>, All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -21,51 +21,44 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/lynkdb/iomix/rdb"
-	"github.com/lynkdb/iomix/rdb/modeler"
+	"github.com/lynkdb/lynkapi/go/lynktable"
+	"github.com/lynkdb/lynkapi/go/lynktable/modeler"
 )
 
 type DialectModeler struct {
-	base rdb.Connector
+	base lynktable.Connector
 }
 
 func (dc *DialectModeler) IndexSync(tableName string, index *modeler.Index) error {
 
-	pre, action := "", ""
+	action := ""
 	switch index.Type {
-
-	case modeler.IndexTypePrimaryKey:
-		pre = "pre"
 
 	case modeler.IndexTypeIndex:
 		action = "INDEX"
-		pre = "idx"
 
 	case modeler.IndexTypeUnique:
 		action = "UNIQUE INDEX"
-		pre = "uni"
+
+	case modeler.IndexTypePrimaryKey:
 
 	default:
 		return errors.New("Invalid Index Type Add")
 	}
 
-	idx_name := fmt.Sprintf("%s_%s__%s", pre, tableName, strings.ToLower(strings.Join(index.Cols, "_")))
+	idxName := index.NameKey(tableName)
 
 	// CREATE UNIQUE INDEX user_uid_uni ON "user" (uid)
-	sql := ""
+	var q string
 	if index.Type == modeler.IndexTypePrimaryKey {
-		sql = fmt.Sprintf("ALTER TABLE %s.public.%s ADD CONSTRAINT pri_%s__%s PRIMARY KEY (%s)",
-			dc.base.DBName(), tableName, tableName, strings.ToLower(strings.Join(index.Cols, "_")), strings.Join(index.Cols, ","))
+		q = fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s PRIMARY KEY (\"%s\")",
+			dc.QuoteStr(tableName), idxName, strings.Join(index.Columns, `","`))
 	} else {
-		sql = fmt.Sprintf("CREATE %s %s ON %s.public.%s (%s)",
-			action, idx_name, dc.base.DBName(), tableName, strings.Join(index.Cols, ","))
+		q = fmt.Sprintf("CREATE %s %s ON %s (\"%s\")",
+			action, idxName, dc.QuoteStr(tableName), strings.Join(index.Columns, `","`))
 	}
 
-	//fmt.Println("IndexSync", sql)
-
-	_, err := dc.base.ExecRaw(sql)
-
-	return err
+	return dc.base.Exec(q).Err()
 }
 
 func (dc *DialectModeler) IndexDel(tableName string, index *modeler.Index) error {
@@ -75,117 +68,117 @@ func (dc *DialectModeler) IndexDel(tableName string, index *modeler.Index) error
 		return nil
 	}
 
-	pre := ""
-	switch index.Type {
+	q := fmt.Sprintf("DROP INDEX %s", index.NameKey(tableName))
 
-	case modeler.IndexTypeIndex:
-		pre = "idx"
-
-	case modeler.IndexTypeUnique:
-		pre = "uni"
-
-	default:
-		return errors.New("Invalid Index Type Del")
-	}
-
-	sql := fmt.Sprintf("DROP INDEX %s_%s__%s",
-		pre, tableName, strings.ToLower(strings.Join(index.Cols, "_")),
-	)
-	//fmt.Println("IndexDel", sql)
-
-	_, err := dc.base.ExecRaw(sql)
-
-	return err
+	return dc.base.Exec(q).Err()
 }
 
 func (dc *DialectModeler) IndexSet(tableName string, index *modeler.Index) error {
 
-	sql := ""
-	pre := ""
+	var q string
+
+	idxName := index.NameKey(tableName)
 
 	switch index.Type {
 	case modeler.IndexTypePrimaryKey:
-		pre = "pri"
+
 	case modeler.IndexTypeIndex:
-		pre = "idx"
+		q = fmt.Sprintf(`DROP INDEX %s; CREATE INDEX %s ON %s ("%s")`,
+			idxName, idxName, dc.QuoteStr(tableName),
+			strings.Join(index.Columns, `","`))
+
 	case modeler.IndexTypeUnique:
-		pre = "uni"
+		q = fmt.Sprintf(`DROP INDEX %s; CREATE UNIQUE INDEX %s ON %s ("%s")`,
+			idxName, idxName, dc.QuoteStr(tableName),
+			strings.Join(index.Columns, `","`))
 
 	default:
 		return errors.New("Invalid Index Type Set")
 	}
 
-	idx_name := fmt.Sprintf("%s_%s__%s", pre, tableName, strings.ToLower(strings.Join(index.Cols, "_")))
-
-	switch index.Type {
-	case modeler.IndexTypePrimaryKey:
-
-	case modeler.IndexTypeIndex:
-		sql = fmt.Sprintf("DROP INDEX IF EXISTS %s; CREATE INDEX %s ON %s.%s (%s)",
-			idx_name, idx_name, dc.base.DBName(), tableName,
-			strings.ToLower(strings.Join(index.Cols, ",")),
-		)
-	case modeler.IndexTypeUnique:
-		sql = fmt.Sprintf("DROP INDEX IF EXISTS %s; CREATE UNIQUE INDEX %s ON %s.%s (%s)",
-			idx_name, idx_name, dc.base.DBName(), tableName,
-			strings.ToLower(strings.Join(index.Cols, ",")),
-		)
-
-	default:
-		return errors.New("Invalid Index Type")
-	}
-
-	//fmt.Println("IndexSet", sql)
-	_, err := dc.base.ExecRaw(sql)
-
-	return err
+	return dc.base.Exec(q).Err()
 }
 
-func (dc *DialectModeler) IndexDump(tableName string) ([]*modeler.Index, error) {
+func (dc *DialectModeler) IndexList(tableName string) ([]*modeler.Index, error) {
 
-	indexes := []*modeler.Index{}
+	var indexes = []*modeler.Index{}
 
-	sql := "SELECT indexname, indexdef "
-	sql += "FROM pg_indexes "
-	sql += "WHERE schemaname = $1 AND tablename = $2"
+	// PRIMARY KEY from the table constraints
+	{
+		q := "SELECT kcu.column_name "
+		q += "FROM INFORMATION_SCHEMA.table_constraints tc "
+		q += "JOIN INFORMATION_SCHEMA.key_column_usage kcu "
+		q += "ON tc.constraint_name = kcu.constraint_name "
+		q += "AND tc.constraint_schema = kcu.constraint_schema "
+		q += "WHERE tc.constraint_type = 'PRIMARY KEY' "
+		q += "AND tc.table_schema = 'public' AND tc.table_name = ? "
+		q += "ORDER BY kcu.ordinal_position"
 
-	//fmt.Println("IndexDump", sql, tableName)
-
-	rows, err := dc.base.DB().Query(sql, "public", tableName)
-	if err != nil {
-		return indexes, err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-
-		var (
-			indexType           int
-			indexName, indexDef string
-			cols                = []string{}
-			exist               = false
-		)
-
-		if err = rows.Scan(&indexName, &indexDef); err != nil {
-			return indexes, err
+		rs := dc.base.QueryRaw(q, tableName)
+		if rs.Err() != nil {
+			return indexes, rs.Err()
 		}
 
-		indexDef = strings.TrimSpace(indexDef)
+		priCols := []string{}
+		for ; rs.Valid(); rs.Next() {
+			priCols = append(priCols, rs.Field("column_name").String())
+		}
+
+		if len(priCols) > 0 {
+			indexes = append(indexes, &modeler.Index{
+				Type:    modeler.IndexTypePrimaryKey,
+				Columns: priCols,
+			})
+		}
+	}
+
+	q := "SELECT indexname, indexdef "
+	q += "FROM pg_indexes "
+	q += "WHERE schemaname = 'public' AND tablename = ?"
+
+	rs := dc.base.QueryRaw(q, tableName)
+	if rs.Err() != nil {
+		return indexes, rs.Err()
+	}
+
+	for ; rs.Valid(); rs.Next() {
+
+		var (
+			indexName = rs.Field("indexname").String()
+			indexDef  = rs.Field("indexdef").String()
+
+			cols  = []string{}
+			exist = false
+
+			indexType modeler.IndexType
+		)
+
 		if indexDef != "" {
 			nl := strings.IndexByte(indexDef, '(')
-			nr := strings.IndexByte(indexDef, ')')
+			nr := strings.LastIndexByte(indexDef, ')')
 			if nl > 0 && nl < nr {
-				cols = strings.Split(indexDef[nl+1:nr], ",")
+				for _, v := range strings.Split(indexDef[nl+1:nr], ",") {
+					if v = strings.TrimSpace(v); v != "" {
+						cols = append(cols, v)
+					}
+				}
 				sort.Strings(cols)
 			}
 		}
 
-		if strings.HasPrefix(indexName, "pri_") {
-			indexType = modeler.IndexTypePrimaryKey
+		// indexes named by Index.NameKey(), e.g. "<table>__<cols>_idx"
+		if strings.HasSuffix(indexName, "_idx") {
+			indexType = modeler.IndexTypeIndex
+		} else if strings.HasSuffix(indexName, "_uni") {
+			indexType = modeler.IndexTypeUnique
+
 		} else if strings.HasPrefix(indexName, "idx_") {
 			indexType = modeler.IndexTypeIndex
 		} else if strings.HasPrefix(indexName, "uni_") {
 			indexType = modeler.IndexTypeUnique
+
+		} else {
+			continue
 		}
 
 		for _, v := range indexes {
@@ -195,121 +188,111 @@ func (dc *DialectModeler) IndexDump(tableName string) ([]*modeler.Index, error) 
 			}
 		}
 
-		// //fmt.Println("    items", indexName, indexType, cols)
-
 		if !exist {
-			indexes = append(indexes, modeler.NewIndex(indexName, indexType).AddColumn(cols...))
+			indexes = append(indexes, modeler.NewIndex(indexType, cols))
 		}
 	}
 
 	return indexes, nil
 }
 
-func (dc *DialectModeler) ColumnTypeSql(table_name string, col *modeler.Column) string {
-	return dc.QuoteStr(col.Name) + " " + dialectColumnTypeFmt(table_name, col)
+func (dc *DialectModeler) columnTypeSql(col *modeler.Column) string {
+
+	q := dialectColumnTypeFmt(col)
+
+	if !col.IncrAble && col.NotNullAble {
+		q += " NOT NULL"
+	}
+
+	if !col.IncrAble && col.Default != "" {
+		if col.Default == "null" {
+			q += " DEFAULT NULL"
+		} else if col.IsNumber() || col.IsBool() {
+			q += " DEFAULT " + col.Default
+		} else {
+			q += " DEFAULT '" + col.Default + "'"
+		}
+	}
+
+	return fmt.Sprintf(`%s %s`, dc.QuoteStr(col.Name), q)
 }
 
 func (dc *DialectModeler) ColumnSync(tableName string, col *modeler.Column) error {
 
 	col.Fix()
 
-	seq_name := "seq_" + tableName + "__" + col.Name
+	seqName := tableName + "__" + col.Name + "_seq"
 
 	if col.IncrAble {
-		dc.base.ExecRaw(fmt.Sprintf("CREATE SEQUENCE %s;", seq_name))
-	}
-
-	sql := fmt.Sprintf("ALTER TABLE %s.public.%s ADD COLUMN %s %s",
-		dc.base.DBName(), tableName, col.Name, dialectColumnTypeFmt(tableName, col))
-
-	if !col.IncrAble {
-
-		if col.IsChar() {
-			if col.NotNullAble {
-				sql += " NOT NULL"
-			}
-		}
-
-		if col.Default != "" {
-			sql += fmt.Sprintf(" DEFAULT '%s'", col.Default)
+		q := "CREATE SEQUENCE IF NOT EXISTS " + seqName + " START 1 INCREMENT BY 1"
+		if err := dc.base.Exec(q).Err(); err != nil {
+			return err
 		}
 	}
-	sql += ";"
+
+	q := fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s`,
+		dc.QuoteStr(tableName), dc.columnTypeSql(col))
 
 	if col.IncrAble {
-		sql += fmt.Sprintf("ALTER TABLE %s.public.%s ALTER COLUMN %s SET DEFAULT nextval('%s');",
-			dc.base.DBName(), tableName, col.Name, seq_name)
+		q += fmt.Sprintf(` DEFAULT nextval('%s')`, seqName)
 	}
 
-	/**
-	if !col.IncrAble {
-
-		if col.NotNullAble {
-			sql += fmt.Sprintf("ALTER TABLE %s.public.%s ALTER COLUMN %s SET NOT NULL;",
-				dc.base.DBName(), tableName, col.Name)
-		}
-
-		if col.Default != "" {
-			sql += fmt.Sprintf("ALTER TABLE %s.public.%s ALTER COLUMN %s SET DEFAULT '%s';",
-				dc.base.DBName(), tableName, col.Name, col.Default)
-		}
-	}
-	*/
-
-	//fmt.Println("ColumnSync", sql)
-
-	_, err := dc.base.ExecRaw(sql)
-
-	return err
+	return dc.base.Exec(q).Err()
 }
 
 func (dc *DialectModeler) ColumnDel(tableName string, col *modeler.Column) error {
 
-	sql := fmt.Sprintf("ALTER TABLE %s.public.%s DROP COLUMN IF EXISTS %s", dc.base.DBName(), tableName, col.Name)
-	//fmt.Println("ColumnDel", sql)
+	q := fmt.Sprintf(`ALTER TABLE %s DROP COLUMN IF EXISTS %s`,
+		dc.QuoteStr(tableName), dc.QuoteStr(col.Name))
 
-	_, err := dc.base.ExecRaw(sql)
-
-	return err
+	return dc.base.Exec(q).Err()
 }
 
 func (dc *DialectModeler) ColumnSet(tableName string, col *modeler.Column) error {
 
 	col.Fix()
 
-	sql := fmt.Sprintf("ALTER TABLE %s.public.%s ALTER COLUMN %s TYPE %s;",
-		dc.base.DBName(), tableName, col.Name, dialectColumnTypeFmt(tableName, col))
+	q := fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s TYPE %s;`,
+		dc.QuoteStr(tableName), dc.QuoteStr(col.Name), dialectColumnTypeFmt(col))
 
 	if col.IncrAble {
-		seq_name := "seq_" + tableName + "__" + col.Name
-		dc.base.ExecRaw(fmt.Sprintf("CREATE SEQUENCE %s;", seq_name))
-		sql += fmt.Sprintf("ALTER TABLE %s.public.%s ALTER COLUMN %s SET DEFAULT nextval('%s');",
-			dc.base.DBName(), tableName, col.Name, seq_name)
-	}
 
-	if !col.IncrAble {
-		if col.IsChar() && col.NotNullAble {
-			sql += fmt.Sprintf("ALTER TABLE %s.public.%s ALTER COLUMN %s NOT NULL;",
-				dc.base.DBName(), tableName, col.Name)
+		seqName := tableName + "__" + col.Name + "_seq"
+
+		q0 := "CREATE SEQUENCE IF NOT EXISTS " + seqName + " START 1 INCREMENT BY 1"
+		if err := dc.base.Exec(q0).Err(); err != nil {
+			return err
+		}
+
+		q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET DEFAULT nextval('%s');`,
+			dc.QuoteStr(tableName), dc.QuoteStr(col.Name), seqName)
+
+	} else {
+
+		if col.NotNullAble {
+			q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET NOT NULL;`,
+				dc.QuoteStr(tableName), dc.QuoteStr(col.Name))
 		}
 
 		if col.Default != "" {
-			sql += fmt.Sprintf("ALTER TABLE %s.public.%s ALTER COLUMN %s SET DEFAULT '%s';",
-				dc.base.DBName(), tableName, col.Name, col.Default)
+			if col.IsNumber() || col.IsBool() {
+				q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s;`,
+					dc.QuoteStr(tableName), dc.QuoteStr(col.Name), col.Default)
+			} else {
+				q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '%s';`,
+					dc.QuoteStr(tableName), dc.QuoteStr(col.Name), col.Default)
+			}
 		}
 	}
 
-	//fmt.Println("ColumnSet", sql)
-
-	_, err := dc.base.ExecRaw(sql)
-
-	return err
+	return dc.base.Exec(q).Err()
 }
 
-func (dc *DialectModeler) ColumnDump(tableName string) ([]*modeler.Column, error) {
+func (dc *DialectModeler) ColumnList(tableName string) ([]*modeler.Column, error) {
 
 	var (
-		cols    = []*modeler.Column{}
+		cols = []*modeler.Column{}
+
 		selects = []string{
 			"column_name",
 			"is_nullable",
@@ -323,163 +306,227 @@ func (dc *DialectModeler) ColumnDump(tableName string) ([]*modeler.Column, error
 
 	q := "SELECT " + strings.Join(selects, ",")
 	q += " FROM INFORMATION_SCHEMA.columns "
-	q += "WHERE table_schema = 'public' AND table_catalog = $1 AND table_name = $2"
+	q += "WHERE table_schema = 'public' AND table_name = ? "
+	q += "ORDER BY ordinal_position"
 
-	//fmt.Println("CulumnQuery", q, tableName)
-	rs, err := dc.base.QueryRaw(q, dc.base.DBName(), tableName)
-	if err != nil {
-		return cols, err
+	rs := dc.base.QueryRaw(q, tableName)
+	if rs.Err() != nil {
+		return cols, rs.Err()
 	}
 
-	for _, entry := range rs {
-
-		var (
-			col       = &modeler.Column{}
-			numeric_p = 0
-			numeric_s = 0
-		)
-
-		for name, v := range entry.Fields {
-
-			content := strings.TrimSpace(v.String())
-
-			switch name {
-
-			case "column_name":
-				col.Name = content
-
-			case "is_nullable":
-				if "YES" != content {
-					col.NotNullAble = true
-				} else {
-					col.NotNullAble = false
-				}
-
-			case "column_default":
-				if strings.HasPrefix(content, "nextval(") {
-					col.IncrAble = true
-				} else if len(content) > 0 {
-					col.Default = content
-				}
-
-			case "udt_name":
-
-				switch content {
-				case "int8":
-					col.Type = "int64"
-				case "int4":
-					col.Type = "int32"
-				case "int2":
-					col.Type = "int16"
-				case "int1":
-					col.Type = "int16"
-				case "float8":
-					col.Type = "float64"
-				case "numeric":
-					col.Type = "float64-decimal"
-				case "varchar":
-					col.Type = "string"
-				case "text":
-					col.Type = "string-text"
-				case "date":
-					col.Type = "date"
-				case "timestamptz":
-					col.Type = "datetime"
-				case "bool":
-					col.Type = "bool"
-				}
-
-			case "character_maximum_length":
-				if content != "" {
-					if iv, err := strconv.Atoi(content); err == nil {
-						col.Length = strconv.Itoa(iv)
-					}
-				}
-
-			case "numeric_precision":
-				if content != "" {
-					numeric_p, err = strconv.Atoi(content)
-				}
-
-			case "numeric_scale":
-				if content != "" {
-					numeric_s, err = strconv.Atoi(content)
-				}
-			}
-		}
-
-		if strings.HasPrefix(col.Type, "int") {
-			col.NotNullAble = false
-		}
-
-		if col.Type == "float64-decimal" {
-			col.Length = fmt.Sprintf("%d,%d", numeric_p, numeric_s)
-		}
-
-		if col.Default != "" {
-			if n := strings.Index(col.Default, "::"); n > 0 {
-				col.Default = strings.Trim(col.Default[:n], "'")
-			}
-			if col.IsNumber() {
-				if col.IsInt() {
-					if _, err := strconv.Atoi(col.Default); err != nil {
-						col.Default = ""
-					}
-				}
-				if col.IsFloat() {
-					if _, err := strconv.ParseFloat(col.Default, 64); err != nil {
-						col.Default = ""
-					}
-				}
-			} else if col.Type == "string" {
-
-			} else {
-				col.Default = ""
-			}
-		}
-
-		col.Fix()
-
-		cols = append(cols, col)
+	for ; rs.Valid(); rs.Next() {
+		cols = append(cols, parseColumn(rs))
 	}
 
 	return cols, nil
 }
 
-func (dc *DialectModeler) TableSync(table *modeler.Table) error {
+func parseColumn(rs lynktable.Result) *modeler.Column {
 
-	sql := "CREATE TABLE IF NOT EXISTS " + dc.base.DBName() + ".public." + dc.QuoteStr(table.Name) + "()"
+	var (
+		col = &modeler.Column{}
 
-	_, err := dc.base.ExecRaw(sql)
+		columnName    = rs.Field("column_name").String()
+		isNullable    = rs.Field("is_nullable").String()
+		columnDefault = strings.TrimSpace(rs.Field("column_default").String())
+		udtName       = rs.Field("udt_name").String()
 
-	return err
+		varLength = rs.Field("character_maximum_length").Int()
+		numeric_p = rs.Field("numeric_precision").Int()
+		numeric_s = rs.Field("numeric_scale").Int()
+	)
+
+	col.Name = columnName
+	col.NotNullAble = (isNullable != "YES")
+
+	if strings.HasPrefix(columnDefault, "nextval(") {
+		col.IncrAble = true
+	} else if columnDefault != "" {
+		col.Default = columnDefault
+	}
+
+	switch udtName {
+
+	case "int8":
+		col.Type = "int64"
+	case "int4":
+		col.Type = "int32"
+	case "int2":
+		col.Type = "int16"
+	case "float8":
+		col.Type = "float64"
+	case "float4":
+		col.Type = "float32"
+	case "numeric":
+		col.Type = "decimal"
+	case "varchar", "bpchar":
+		col.Type = "varchar"
+	case "text":
+		col.Type = "text"
+	case "date":
+		col.Type = "date"
+	case "timestamptz", "timestamp":
+		col.Type = "datetime"
+	case "bool":
+		col.Type = "bool"
+	case "bytea":
+		col.Type = "bytes"
+	case "json", "jsonb":
+		col.Type = "json"
+
+	case "_int2":
+		col.Type = "int16[]"
+	case "_int4":
+		col.Type = "int32[]"
+	case "_int8":
+		col.Type = "int64[]"
+	case "_varchar", "_bpchar":
+		col.Type = "varchar[]"
+	case "_text":
+		col.Type = "text[]"
+	case "_float4":
+		col.Type = "float32[]"
+	case "_float8":
+		col.Type = "float64[]"
+	}
+
+	if col.Type == "varchar" && varLength > 0 {
+		col.Length = strconv.Itoa(varLength)
+	}
+
+	if col.Type == "decimal" {
+		col.Length = fmt.Sprintf("%d,%d", numeric_p, numeric_s)
+	}
+
+	// numeric and serial columns are implicitly NOT NULL in the catalogs,
+	// reset it to avoid churn on schema sync
+	if col.IsNumber() {
+		col.NotNullAble = false
+	}
+
+	if col.Default != "" {
+
+		if n := strings.Index(col.Default, "::"); n > 0 {
+			col.Default = strings.Trim(col.Default[:n], "'")
+		}
+
+		if col.IsNumber() {
+			if col.IsInt() {
+				if _, err := strconv.Atoi(col.Default); err != nil {
+					col.Default = ""
+				}
+			}
+			if col.IsFloat() {
+				if _, err := strconv.ParseFloat(col.Default, 64); err != nil {
+					col.Default = ""
+				}
+			}
+		} else if col.IsChar() || col.Type == "json" || col.Type == "bytes" {
+
+		} else {
+			col.Default = ""
+		}
+	}
+
+	col.Fix()
+
+	return col
 }
 
-func (dc *DialectModeler) TableDump() ([]*modeler.Table, error) {
+func (dc *DialectModeler) TableSync(table *modeler.Table) error {
 
-	tables := []*modeler.Table{}
+	var (
+		pq = "" // sequence DDL, must run before the table DDL
+		nq = "" // standalone index DDL, must run after the table DDL
+	)
+
+	q := "CREATE TABLE IF NOT EXISTS " + dc.QuoteStr(table.Name) + "("
+
+	// Column
+	for _, col := range table.Columns {
+
+		col.Fix()
+
+		seqName := table.Name + "__" + col.Name + "_seq"
+
+		if col.IncrAble {
+			pq += fmt.Sprintf("CREATE SEQUENCE IF NOT EXISTS %s START 1 INCREMENT BY 1;\n", seqName)
+		}
+
+		q += fmt.Sprintf("\n%s", dc.columnTypeSql(col))
+
+		if col.IncrAble {
+			q += fmt.Sprintf(` DEFAULT nextval('%s')`, seqName)
+		}
+
+		q += ","
+	}
+
+	// Index
+	for _, index := range table.Indexes {
+
+		idxName := index.NameKey(table.Name)
+
+		switch index.Type {
+
+		case modeler.IndexTypePrimaryKey:
+			q += fmt.Sprintf("\nPRIMARY KEY (\"%s\"),",
+				strings.Join(index.Columns, `","`))
+
+		case modeler.IndexTypeIndex:
+			nq += fmt.Sprintf("\nCREATE INDEX IF NOT EXISTS %s ON %s (\"%s\");",
+				idxName, dc.QuoteStr(table.Name), strings.Join(index.Columns, `","`))
+
+		case modeler.IndexTypeUnique:
+			q += fmt.Sprintf("\nCONSTRAINT %s UNIQUE (\"%s\"),",
+				idxName, strings.Join(index.Columns, `","`))
+
+		default:
+			return errors.New("Invalid Index Type Add")
+		}
+	}
+
+	q = strings.TrimRight(q, ",")
+	q += ");"
+
+	if pq != "" {
+		if err := dc.base.Exec(pq).Err(); err != nil {
+			return err
+		}
+	}
+
+	if err := dc.base.Exec(q).Err(); err != nil {
+		return err
+	}
+
+	if nq != "" {
+		return dc.base.Exec(nq).Err()
+	}
+
+	return nil
+}
+
+func (dc *DialectModeler) TableList() ([]*modeler.Table, error) {
+
+	var tables = []*modeler.Table{}
 
 	q := "SELECT table_name "
 	q += "FROM INFORMATION_SCHEMA.tables "
-	q += "WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_catalog = '" + dc.base.DBName() + "'"
+	q += "WHERE table_schema = 'public' AND table_type = 'BASE TABLE' "
+	q += "ORDER BY table_name"
 
-	//fmt.Println("TableDump", q)
-	rows, err := dc.base.DB().Query(q)
-	if err != nil {
-		return nil, err
+	rs := dc.base.QueryRaw(q)
+	if rs.Err() != nil {
+		return nil, rs.Err()
 	}
-	defer rows.Close()
 
-	for rows.Next() {
+	for ; rs.Valid(); rs.Next() {
 
-		var name string
-		if err = rows.Scan(&name); err != nil {
-			return nil, err
-		}
+		name := rs.Field("table_name").String()
 
 		var (
-			idxs, _ = dc.IndexDump(name)
-			cols, _ = dc.ColumnDump(name)
+			idxs, _ = dc.IndexList(name)
+			cols, _ = dc.ColumnList(name)
 		)
 
 		tables = append(tables, &modeler.Table{
@@ -497,20 +544,17 @@ func (dc *DialectModeler) TableDump() ([]*modeler.Table, error) {
 
 func (dc *DialectModeler) TableExist(tableName string) bool {
 
-	q := "SELECT count(*) FROM INFORMATION_SCHEMA.tables "
-	q += "WHERE table_catalog = ? AND table_name = ? AND table_type = 'BASE TABLE'"
+	q := "SELECT table_name FROM INFORMATION_SCHEMA.tables "
+	q += "WHERE table_schema = 'public' AND table_name = ?"
 
-	rows, err := dc.base.QueryRaw(q, dc.base.DBName(), tableName)
-	if err != nil {
-		return false
-	}
+	rs := dc.base.QueryRaw(q, tableName)
 
-	return len(rows) > 0
+	return rs.Valid()
 }
 
 func (dc *DialectModeler) SchemaSync(newds *modeler.Schema) error {
 
-	curds, err := dc.SchemaDump()
+	curds, err := dc.Schema()
 	if err != nil {
 		return err
 	}
@@ -534,7 +578,7 @@ func (dc *DialectModeler) SchemaSync(newds *modeler.Schema) error {
 			if err := dc.TableSync(newTable); err != nil {
 				return err
 			}
-			curTable = modeler.NewTable(newTable.Name, "", "")
+			continue
 		}
 
 		// Column
@@ -545,13 +589,14 @@ func (dc *DialectModeler) SchemaSync(newds *modeler.Schema) error {
 				colChange = false
 			)
 
-			dialectColumnTypeFix(newcol)
-
 			for _, curcol := range curTable.Columns {
 
 				if newcol.Name != curcol.Name {
 					continue
 				}
+
+				newcol.Fix()
+				curcol.Fix()
 
 				colExist = true
 
@@ -561,9 +606,6 @@ func (dc *DialectModeler) SchemaSync(newds *modeler.Schema) error {
 					newcol.IncrAble != curcol.IncrAble ||
 					newcol.Default != curcol.Default {
 					colChange = true
-
-					//fmt.Println("new", newcol)
-					//fmt.Println("cur", curcol)
 
 					break
 				}
@@ -638,11 +680,11 @@ func (dc *DialectModeler) SchemaSync(newds *modeler.Schema) error {
 
 				newIdxExist = true
 
-				sort.Strings(newidx.Cols)
-				sort.Strings(curidx.Cols)
+				sort.Strings(newidx.Columns)
+				sort.Strings(curidx.Columns)
 
 				if newidx.Type != curidx.Type ||
-					strings.Join(newidx.Cols, ",") != strings.Join(curidx.Cols, ",") {
+					strings.Join(newidx.Columns, ",") != strings.Join(curidx.Columns, ",") {
 
 					newIdxChange = true
 				}
@@ -666,23 +708,7 @@ func (dc *DialectModeler) SchemaSync(newds *modeler.Schema) error {
 	return nil
 }
 
-func (dc *DialectModeler) SchemaSyncByJson(js string) error {
-	ds, err := modeler.NewSchemaByJson(js)
-	if err != nil {
-		return err
-	}
-	return dc.SchemaSync(ds)
-}
-
-func (dc *DialectModeler) SchemaSyncByJsonFile(js_path string) error {
-	ds, err := modeler.NewSchemaByJsonFile(js_path)
-	if err != nil {
-		return err
-	}
-	return dc.SchemaSync(ds)
-}
-
-func (dc *DialectModeler) SchemaDump() (*modeler.Schema, error) {
+func (dc *DialectModeler) Schema() (*modeler.Schema, error) {
 
 	var (
 		ds = &modeler.Schema{
@@ -691,7 +717,7 @@ func (dc *DialectModeler) SchemaDump() (*modeler.Schema, error) {
 		err error
 	)
 
-	ds.Tables, err = dc.TableDump()
+	ds.Tables, err = dc.TableList()
 
 	return ds, err
 }

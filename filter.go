@@ -18,7 +18,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/lynkdb/iomix/rdb"
+	"github.com/lynkdb/lynkapi/go/lynktable"
 )
 
 const (
@@ -37,28 +37,25 @@ var filterOperators = map[string]string{
 }
 
 type filterItem struct {
-	exprs    []string
-	args     []interface{}
-	filter   *Filter
-	isOr     bool
-	isNot    bool
-	isFilter bool
+	exprs []string
+	args  []interface{}
+	isOr  bool
 }
 
 type Filter struct {
 	params []filterItem
 }
 
-func NewFilter() rdb.Filter {
+func NewFilter() lynktable.Filter {
 	return &Filter{}
 }
 
-func (fr *Filter) Reset() rdb.Filter {
+func (fr *Filter) Reset() lynktable.Filter {
 	fr.params = []filterItem{}
 	return fr
 }
 
-func (fr *Filter) And(expr string, args ...interface{}) rdb.Filter {
+func (fr *Filter) And(expr string, args ...interface{}) lynktable.Filter {
 
 	if expr == "" || len(args) == 0 {
 		return nil
@@ -72,7 +69,7 @@ func (fr *Filter) And(expr string, args ...interface{}) rdb.Filter {
 	return fr
 }
 
-func (fr *Filter) Or(expr string, args ...interface{}) rdb.Filter {
+func (fr *Filter) Or(expr string, args ...interface{}) lynktable.Filter {
 
 	if expr == "" || len(args) == 0 {
 		return nil
@@ -103,51 +100,34 @@ func (fr *Filter) Parse() (where string, params []interface{}) {
 			}
 		}
 
-		if p.isNot {
-			where += "NOT "
+		operator := ""
+
+		if len(p.exprs) == 1 {
+			p.exprs = append(p.exprs, "eq")
 		}
 
-		if p.isFilter {
+		if v, ok := filterOperators[p.exprs[1]]; ok {
+			operator = v
+		}
 
-			w, ps := p.filter.Parse()
-			if w != "" {
-				w = fmt.Sprintf("( %s) ", w)
+		if operator == "" {
+			operator = "= ?"
+		}
+
+		if len(p.exprs) > 1 && p.exprs[1] == "in" && len(p.args) > 1 {
+
+			res := []string{}
+			for i := 0; i < len(p.args); i++ {
+				res = append(res, "?")
 			}
-			where += w
 
-			params = append(params, ps...)
+			where += fmt.Sprintf("%s IN (%s) ", dialectQuoteStr(p.exprs[0]), strings.Join(res, ","))
+			params = append(params, p.args...)
 
 		} else {
 
-			operator := ""
-
-			if len(p.exprs) == 1 {
-				p.exprs = append(p.exprs, "eq")
-			}
-
-			if v, ok := filterOperators[p.exprs[1]]; ok {
-				operator = v
-			}
-
-			if operator == "" {
-				operator = "= ?"
-			}
-
-			if len(p.exprs) > 1 && p.exprs[1] == "in" && len(p.args) > 1 {
-
-				res := []string{}
-				for i := 0; i < len(p.args); i++ {
-					res = append(res, "?")
-				}
-
-				where += fmt.Sprintf("%s IN (%s) ", dialectQuoteStr(p.exprs[0]), strings.Join(res, ","))
-				params = append(params, p.args...)
-
-			} else {
-
-				where += fmt.Sprintf("%s %s ", dialectQuoteStr(p.exprs[0]), operator)
-				params = append(params, p.args[0])
-			}
+			where += fmt.Sprintf("%s %s ", dialectQuoteStr(p.exprs[0]), operator)
+			params = append(params, p.args[0])
 		}
 	}
 

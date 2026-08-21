@@ -18,7 +18,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/lynkdb/iomix/rdb"
+	"github.com/lynkdb/lynkapi/go/lynktable"
 )
 
 type Queryer struct {
@@ -28,10 +28,10 @@ type Queryer struct {
 	group  string
 	limit  int64
 	offset int64
-	where  rdb.Filter
+	where  lynktable.Filter
 }
 
-func NewQueryer() rdb.Queryer {
+func NewQueryer() lynktable.Queryer {
 	return &Queryer{
 		cols:   "*",
 		limit:  1,
@@ -39,32 +39,32 @@ func NewQueryer() rdb.Queryer {
 	}
 }
 
-func (q *Queryer) Select(s string) rdb.Queryer {
+func (q *Queryer) Select(s string) lynktable.Queryer {
 	q.cols = s
 	return q
 }
 
-func (q *Queryer) From(s string) rdb.Queryer {
+func (q *Queryer) From(s string) lynktable.Queryer {
 	q.table = s
 	return q
 }
 
-func (q *Queryer) Order(s string) rdb.Queryer {
+func (q *Queryer) Order(s string) lynktable.Queryer {
 	q.order = s
 	return q
 }
 
-func (q *Queryer) Group(s string) rdb.Queryer {
+func (q *Queryer) Group(s string) lynktable.Queryer {
 	q.group = s
 	return q
 }
 
-func (q *Queryer) Limit(num int64) rdb.Queryer {
+func (q *Queryer) Limit(num int64) lynktable.Queryer {
 	q.limit = num
 	return q
 }
 
-func (q *Queryer) Offset(num int64) rdb.Queryer {
+func (q *Queryer) Offset(num int64) lynktable.Queryer {
 	q.offset = num
 	return q
 }
@@ -73,7 +73,7 @@ func (q *Queryer) Parse() (sql string, params []interface{}) {
 
 	cols := strings.Split(q.cols, ",")
 	for i, v := range cols {
-		cols[i] = dialectQuoteStr(v)
+		cols[i] = dialectQuoteStr(strings.TrimSpace(v))
 	}
 
 	sql = fmt.Sprintf("SELECT %s ", strings.Join(cols, ","))
@@ -107,13 +107,13 @@ func (q *Queryer) Parse() (sql string, params []interface{}) {
 	return
 }
 
-func (q *Queryer) Where() rdb.Filter {
+func (q *Queryer) Where() lynktable.Filter {
 	if q.where == nil {
 		q.where = NewFilter()
 	}
 	return q.where
 }
 
-func (q *Queryer) SetFilter(fr rdb.Filter) {
+func (q *Queryer) SetFilter(fr lynktable.Filter) {
 	q.where = fr
 }
