@@ -2,3 +2,7 @@ github.com/lib/pq v1.12.3 h1:tTWxr2YLKwIvK90ZXEw8GP7UFHtcbTtty8zsI+YjrfQ=
 github.com/lib/pq v1.12.3/go.mod h1:/p+8NSbOcwzAEI7wiMXFlgydTwcgTr3OSKMsD2BitpA=
 github.com/lynkdb/lynkapi v0.0.15 h1:pgD+KEr9Ui/Smm+l5M4eQwwh/h/YCeIPiNBzE7zFFp4=
 github.com/lynkdb/lynkapi v0.0.15/go.mod h1:wynbv3o2Ng5G2RYQiy2s4TJKtMRrLaoO63IYbcLZ5J0=
+github.com/lynkdb/lynkapi v0.0.16 h1:aMfYOid95gpa6aiwi7YfRbJD/Q1IxIJhcwOR+solGds=
+github.com/lynkdb/lynkapi v0.0.16/go.mod h1:l0NWpXWeuBpNo28Jn9x66WmON0TdvGxgBH488O5Z0NQ=
+github.com/lynkdb/lynkapi v0.0.17 h1:FDCaYryoEx8uqiHql7KichIrpTwlZHk3YRZHB0UTtqg=
+github.com/lynkdb/lynkapi v0.0.17/go.mod h1:pwopBiA9j8lWFA5HDFh2E/1tEfYresUbEozAO64Q4Nk=
