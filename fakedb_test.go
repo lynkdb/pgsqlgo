@@ -33,6 +33,7 @@ type fakeRows struct {
 
 	cols []string
 	vals [][]driver.Value
+	err  error
 }
 
 // fakeDB records every statement the driver is asked to prepare and answers
@@ -111,6 +112,9 @@ func (s *fakeStmt) Exec([]driver.Value) (driver.Result, error) {
 func (s *fakeStmt) Query([]driver.Value) (driver.Rows, error) {
 	for _, r := range s.db.script {
 		if strings.Contains(s.q, r.match) {
+			if r.err != nil {
+				return nil, r.err
+			}
 			return &fakeResult{cols: r.cols, vals: r.vals}, nil
 		}
 	}

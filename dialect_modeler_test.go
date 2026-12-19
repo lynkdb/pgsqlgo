@@ -16,6 +16,7 @@ package pgsqlgo
 
 import (
 	"database/sql/driver"
+	"errors"
 	"strings"
 	"testing"
 
@@ -353,5 +354,45 @@ func TestColumnChangedBlobMatchesBytes(t *testing.T) {
 
 	if columnChanged(schemaCol, catalogCol, nil) {
 		t.Errorf("expected blob schema column to match bytes catalog column")
+	}
+}
+
+func TestTableListPropagatesErrors(t *testing.T) {
+
+	tests := []struct {
+		name      string
+		failMatch string
+	}{
+		{name: "primary key query fails", failMatch: "table_constraints"},
+		{name: "pg_indexes query fails", failMatch: "pg_indexes"},
+		{name: "columns query fails", failMatch: "INFORMATION_SCHEMA.columns"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			wantErr := errors.New("boom: " + test.failMatch)
+			catalog := auditCatalogCiT()
+			for i := range catalog {
+				if catalog[i].match == test.failMatch {
+					catalog[i].err = wantErr
+				}
+			}
+
+			db, dc := newFakeConnector(catalog...)
+
+			if _, err := dc.Modeler().TableList(); !errors.Is(err, wantErr) {
+				t.Fatalf("TableList error: got %v, want %v", err, wantErr)
+			}
+
+			if err := dc.Modeler().SchemaSync(&modeler.Schema{Tables: []*modeler.Table{auditTableCiT()}}); !errors.Is(err, wantErr) {
+				t.Fatalf("SchemaSync error: got %v, want %v", err, wantErr)
+			}
+
+			for _, stmt := range []string{"CREATE ", "ALTER ", "DROP "} {
+				if db.has(stmt) {
+					t.Errorf("SchemaSync issued DDL after metadata error: %v", db.stmts)
+				}
+			}
+		})
 	}
 }

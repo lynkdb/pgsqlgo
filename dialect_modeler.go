@@ -632,10 +632,15 @@ func (dc *DialectModeler) TableList() ([]*modeler.Table, error) {
 
 		name := rs.Field("table_name").String()
 
-		var (
-			idxs, _ = dc.IndexList(name)
-			cols, _ = dc.ColumnList(name)
-		)
+		idxs, err := dc.IndexList(name)
+		if err != nil {
+			return nil, err
+		}
+
+		cols, err := dc.ColumnList(name)
+		if err != nil {
+			return nil, err
+		}
 
 		tables = append(tables, &modeler.Table{
 			Name:    name,
