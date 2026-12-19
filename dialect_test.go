@@ -136,6 +136,19 @@ func TestDialectColumnTypeFmt(t *testing.T) {
 			col: &modeler.Column{Name: "f1", Type: "bytes"},
 			out: "bytea",
 		},
+		{
+			// modeler.ColumnType_* constants are uppercase
+			col: &modeler.Column{Name: "f1", Type: modeler.ColumnType_Int64},
+			out: "bigint",
+		},
+		{
+			col: &modeler.Column{Name: "f1", Type: modeler.ColumnType_Varchar, Length: "64"},
+			out: "varchar(64)",
+		},
+		{
+			col: &modeler.Column{Name: "f1", Type: modeler.ColumnType_Decimal},
+			out: "numeric(10, 2)",
+		},
 	}
 
 	for _, test := range tests {

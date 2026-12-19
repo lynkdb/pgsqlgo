@@ -59,13 +59,13 @@ var dialectColumnTypes = map[string]string{
 	"date":     "date",
 	"datetime": "timestamp with time zone",
 
-	"int8":     "smallint",
-	"int16":    "smallint",
-	"int32":    "integer",
-	"int64":    "bigint",
-	"int16[]":  "smallint[]",
-	"int32[]":  "integer[]",
-	"int64[]":  "bigint[]",
+	"int8":    "smallint",
+	"int16":   "smallint",
+	"int32":   "integer",
+	"int64":   "bigint",
+	"int16[]": "smallint[]",
+	"int32[]": "integer[]",
+	"int64[]": "bigint[]",
 
 	"uint8":    "smallint",
 	"uint16":   "integer",
@@ -74,10 +74,10 @@ var dialectColumnTypes = map[string]string{
 	"uint16[]": "integer[]",
 	"uint32[]": "bigint[]",
 
-	"float32":    "real",
-	"float64":    "double precision",
-	"float32[]":  "real[]",
-	"float64[]":  "double precision[]",
+	"float32":   "real",
+	"float64":   "double precision",
+	"float32[]": "real[]",
+	"float64[]": "double precision[]",
 
 	"decimal": "numeric",
 
@@ -88,6 +88,9 @@ var dialectColumnTypes = map[string]string{
 }
 
 func dialectColumnTypeFmt(col *modeler.Column) string {
+
+	// lynktable matches column types case-insensitively, e.g. "INT64"
+	col.Type = strings.ToLower(strings.TrimSpace(col.Type))
 
 	sql, ok := dialectColumnTypes[col.Type]
 	if !ok {
