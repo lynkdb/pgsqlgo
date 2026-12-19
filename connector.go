@@ -24,12 +24,40 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lib/pq"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/lynkdb/lynkapi/go/lynktable"
 )
 
-// dialectConnectTimeout bounds the dial attempt unless "connect_timeout" is set.
+// dialectConnectTimeout bounds the connection attempt unless "connect_timeout" is set.
 const dialectConnectTimeout = 5 * time.Second
+
+// connConfig is a validated connection configuration. pgx only builds its own
+// configuration by parsing a connection string, so dsn renders this into one.
+type connConfig struct {
+
+	// Host is a hostname, or the directory of a unix domain socket,
+	// Port a TCP port, or the suffix of the socket file name
+
+	Host string
+	Port uint16
+
+	// User, Password and Database are sent in the startup message
+
+	User     string
+	Password string
+	Database string
+
+	// SSLMode is a libpq sslmode, e.g. "disable" or "require";
+	// pgx.ParseConfig derives the TLS settings from it
+
+	SSLMode string
+
+	// ConnectTimeout bounds the dial and the startup handshake
+
+	ConnectTimeout time.Duration
+}
 
 // NewConnector opens a PostgreSQL connection pool and verifies it is
 // reachable, so a configuration mistake fails here instead of at the first query.
@@ -37,7 +65,10 @@ const dialectConnectTimeout = 5 * time.Second
 // Supported option keys:
 //   - "host", "port", "user", "pass", "dbname" for a TCP connection
 //   - "socket", "user", "pass", "dbname" for a unix domain socket connection
-//   - "sslmode" (lib/pq mode, default "disable") and "connect_timeout" (seconds), both optional
+//   - "sslmode" (libpq mode, default "disable") and "connect_timeout" (seconds), both optional
+//
+// An empty user or password falls back to PGUSER / the OS user and the pgpass
+// file as libpq does, and other PG* variables such as PGAPPNAME apply as well.
 func NewConnector(opts map[string]string) (lynktable.Connector, error) {
 
 	cfg, err := newConfig(opts)
@@ -45,12 +76,17 @@ func NewConnector(opts map[string]string) (lynktable.Connector, error) {
 		return nil, err
 	}
 
-	conn, err := pq.NewConnectorConfig(cfg)
+	pgxCfg, err := pgx.ParseConfig(cfg.dsn())
 	if err != nil {
+		// pgx prints the connection string in this error, and its password
+		// redaction stops at the first quote, so keep only message and cause
+		if pgErr, ok := errors.AsType[*pgconn.ParseConfigError](err); ok {
+			pgErr.ConnString = ""
+		}
 		return nil, err
 	}
 
-	db := sql.OpenDB(conn)
+	db := stdlib.OpenDB(*pgxCfg)
 	if err := db.Ping(); err != nil {
 		db.Close()
 		return nil, err
@@ -59,50 +95,73 @@ func NewConnector(opts map[string]string) (lynktable.Connector, error) {
 	return newDialect(db, cfg.Database), nil
 }
 
-// newConfig maps the option keys onto a typed lib/pq configuration, which
-// unlike a text DSN cannot be corrupted by empty or special-character values.
-func newConfig(opts map[string]string) (pq.Config, error) {
+// newConfig validates the option keys and maps them onto a connection
+// configuration, so a bad value fails here with its key named.
+func newConfig(opts map[string]string) (connConfig, error) {
 
 	host, socket := opts["host"], opts["socket"]
 	if host == "" && socket == "" {
-		return pq.Config{}, errors.New("Incorrect configuration")
+		return connConfig{}, errors.New("Incorrect configuration")
 	}
 
 	if host == "" {
 		host = socket
 	}
 
-	cfg := pq.Config{
+	cfg := connConfig{
 		Host:           host,
 		Port:           5432,
 		User:           opts["user"],
 		Password:       opts["pass"],
 		Database:       opts["dbname"],
-		SSLMode:        pq.SSLModeDisable,
+		SSLMode:        "disable",
 		ConnectTimeout: dialectConnectTimeout,
 	}
 
 	if v := opts["port"]; v != "" {
 		port, err := strconv.ParseUint(v, 10, 16)
 		if err != nil {
-			return pq.Config{}, fmt.Errorf("Incorrect port %q: %w", v, err)
+			return connConfig{}, fmt.Errorf("Incorrect port %q: %w", v, err)
 		}
 		cfg.Port = uint16(port)
 	}
 
 	if v := opts["sslmode"]; v != "" {
-		cfg.SSLMode = pq.SSLMode(v)
+		switch v {
+		case "disable", "allow", "prefer", "require", "verify-ca", "verify-full":
+		default:
+			return connConfig{}, fmt.Errorf("Incorrect sslmode %q", v)
+		}
+		cfg.SSLMode = v
 	}
 
 	if v := opts["connect_timeout"]; v != "" {
 		sec, err := strconv.Atoi(v)
 		if err != nil || sec <= 0 {
-			return pq.Config{}, fmt.Errorf("Incorrect connect_timeout %q", v)
+			return connConfig{}, fmt.Errorf("Incorrect connect_timeout %q", v)
 		}
 		cfg.ConnectTimeout = time.Duration(sec) * time.Second
 	}
 
 	return cfg, nil
+}
+
+// dsn renders the configuration as a PostgreSQL keyword/value connection
+// string, the only input pgx.ParseConfig accepts.
+func (cfg connConfig) dsn() string {
+
+	return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s connect_timeout=%d",
+		dsnQuote(cfg.Host), cfg.Port,
+		dsnQuote(cfg.User), dsnQuote(cfg.Password), dsnQuote(cfg.Database),
+		cfg.SSLMode, int(cfg.ConnectTimeout/time.Second))
+}
+
+// dsnQuote writes value as a single-quoted keyword/value literal, in which a
+// backslash escapes the next character. Quoting every value is what keeps an
+// empty or special-character value from corrupting the neighboring keys.
+func dsnQuote(value string) string {
+	value = strings.ReplaceAll(value, `\`, `\\`)
+	return `'` + strings.ReplaceAll(value, `'`, `\'`) + `'`
 }
 
 // newDialect wraps a *sql.DB with the PostgreSQL dialect hooks.

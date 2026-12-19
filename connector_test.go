@@ -15,11 +15,12 @@
 package pgsqlgo
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/lib/pq"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestNewConfig(t *testing.T) {
@@ -28,67 +29,39 @@ func TestNewConfig(t *testing.T) {
 		name string
 		opts map[string]string
 
-		host     string
-		port     uint16
-		user     string
-		password string
-		database string
-		sslMode  pq.SSLMode
-		timeout  time.Duration
+		want connConfig
 
 		wantErr bool
 	}{
 		{
-			name:     "tcp without port",
-			opts:     map[string]string{"host": "db.local", "user": "u", "pass": "secret", "dbname": "d"},
-			host:     "db.local",
-			port:     5432,
-			user:     "u",
-			password: "secret",
-			database: "d",
-			sslMode:  pq.SSLModeDisable,
-			timeout:  dialectConnectTimeout,
+			name: "tcp without port",
+			opts: map[string]string{"host": "db.local", "user": "u", "pass": "secret", "dbname": "d"},
+			want: connConfig{Host: "db.local", Port: 5432, User: "u", Password: "secret", Database: "d",
+				SSLMode: "disable", ConnectTimeout: dialectConnectTimeout},
 		},
 		{
 			// an empty password used to swallow the dbname token in the DSN
-			name:     "empty password",
-			opts:     map[string]string{"host": "db.local", "user": "u", "dbname": "d"},
-			host:     "db.local",
-			port:     5432,
-			user:     "u",
-			database: "d",
-			sslMode:  pq.SSLModeDisable,
-			timeout:  dialectConnectTimeout,
+			name: "empty password",
+			opts: map[string]string{"host": "db.local", "user": "u", "dbname": "d"},
+			want: connConfig{Host: "db.local", Port: 5432, User: "u", Database: "d",
+				SSLMode: "disable", ConnectTimeout: dialectConnectTimeout},
 		},
 		{
-			name:     "password with spaces",
-			opts:     map[string]string{"host": "db.local", "user": "u", "pass": "two words", "dbname": "d"},
-			host:     "db.local",
-			port:     5432,
-			user:     "u",
-			password: "two words",
-			database: "d",
-			sslMode:  pq.SSLModeDisable,
-			timeout:  dialectConnectTimeout,
+			name: "password with spaces",
+			opts: map[string]string{"host": "db.local", "user": "u", "pass": "two words", "dbname": "d"},
+			want: connConfig{Host: "db.local", Port: 5432, User: "u", Password: "two words", Database: "d",
+				SSLMode: "disable", ConnectTimeout: dialectConnectTimeout},
 		},
 		{
-			name:     "socket with port",
-			opts:     map[string]string{"socket": "/tmp", "port": "54329", "user": "u", "dbname": "d"},
-			host:     "/tmp",
-			port:     54329,
-			user:     "u",
-			database: "d",
-			sslMode:  pq.SSLModeDisable,
-			timeout:  dialectConnectTimeout,
+			name: "socket with port",
+			opts: map[string]string{"socket": "/tmp", "port": "54329", "user": "u", "dbname": "d"},
+			want: connConfig{Host: "/tmp", Port: 54329, User: "u", Database: "d",
+				SSLMode: "disable", ConnectTimeout: dialectConnectTimeout},
 		},
 		{
-			name:    "sslmode and connect_timeout",
-			opts:    map[string]string{"host": "db.local", "user": "u", "sslmode": "require", "connect_timeout": "2"},
-			host:    "db.local",
-			port:    5432,
-			user:    "u",
-			sslMode: pq.SSLModeRequire,
-			timeout: 2 * time.Second,
+			name: "sslmode and connect_timeout",
+			opts: map[string]string{"host": "db.local", "user": "u", "sslmode": "require", "connect_timeout": "2"},
+			want: connConfig{Host: "db.local", Port: 5432, User: "u", SSLMode: "require", ConnectTimeout: 2 * time.Second},
 		},
 		{
 			name:    "no host",
@@ -98,6 +71,11 @@ func TestNewConfig(t *testing.T) {
 		{
 			name:    "bad port",
 			opts:    map[string]string{"host": "db.local", "port": "five"},
+			wantErr: true,
+		},
+		{
+			name:    "bad sslmode",
+			opts:    map[string]string{"host": "db.local", "sslmode": "whatever"},
 			wantErr: true,
 		},
 		{
@@ -123,12 +101,92 @@ func TestNewConfig(t *testing.T) {
 			continue
 		}
 
-		if cfg.Host != test.host || cfg.Port != test.port ||
-			cfg.User != test.user || cfg.Password != test.password ||
-			cfg.Database != test.database || cfg.SSLMode != test.sslMode ||
-			cfg.ConnectTimeout != test.timeout {
-			t.Errorf("%s: got %+v", test.name, cfg)
+		if cfg != test.want {
+			t.Errorf("%s: got %+v, want %+v", test.name, cfg, test.want)
 		}
+	}
+}
+
+func TestConnConfigDSN(t *testing.T) {
+
+	// pgx consults a passfile for an empty password, which must not happen here
+	t.Setenv("PGPASSFILE", filepath.Join(t.TempDir(), "pgpass"))
+
+	tests := []struct {
+		name string
+		opts map[string]string
+
+		dsn string
+	}{
+		{
+			name: "defaults",
+			opts: map[string]string{"host": "db.local", "user": "u", "pass": "secret", "dbname": "d"},
+			dsn:  `host='db.local' port=5432 user='u' password='secret' dbname='d' sslmode=disable connect_timeout=5`,
+		},
+		{
+			name: "empty password",
+			opts: map[string]string{"host": "db.local", "user": "u", "dbname": "d"},
+			dsn:  `host='db.local' port=5432 user='u' password='' dbname='d' sslmode=disable connect_timeout=5`,
+		},
+		{
+			// quotes, backslashes, spaces and the key separator are all literal
+			// inside the quotes
+			name: "special characters",
+			opts: map[string]string{
+				"host": "db.local", "user": `u's=e\ r`,
+				"pass": `p'w\o rd`, "dbname": "d b", "sslmode": "require", "connect_timeout": "2",
+			},
+			dsn: `host='db.local' port=5432 user='u\'s=e\\ r' password='p\'w\\o rd' dbname='d b' sslmode=require connect_timeout=2`,
+		},
+	}
+
+	for _, test := range tests {
+
+		cfg, err := newConfig(test.opts)
+		if err != nil {
+			t.Errorf("%s: %v", test.name, err)
+			continue
+		}
+
+		dsn := cfg.dsn()
+		if dsn != test.dsn {
+			t.Errorf("%s: got %s, want %s", test.name, dsn, test.dsn)
+		}
+
+		// the driver must read back exactly what was configured
+		pgxCfg, err := pgx.ParseConfig(dsn)
+		if err != nil {
+			t.Errorf("%s: %v", test.name, err)
+			continue
+		}
+
+		// TLS follows the sslmode: none for "disable", configured for the other modes here
+		if pgxCfg.Host != cfg.Host || pgxCfg.Port != cfg.Port ||
+			pgxCfg.User != cfg.User || pgxCfg.Password != cfg.Password ||
+			pgxCfg.Database != cfg.Database || pgxCfg.ConnectTimeout != cfg.ConnectTimeout ||
+			(pgxCfg.TLSConfig == nil) != (cfg.SSLMode == "disable") {
+			t.Errorf("%s: parsed as host=%q port=%d user=%q dbname=%q timeout=%s tls=%v",
+				test.name, pgxCfg.Host, pgxCfg.Port, pgxCfg.User, pgxCfg.Database, pgxCfg.ConnectTimeout, pgxCfg.TLSConfig != nil)
+		}
+	}
+}
+
+// A connection string pgx rejects must fail before any network access, and the
+// error must carry neither the string nor the password.
+func TestNewConnectorParseError(t *testing.T) {
+
+	// pgx refuses a NUL byte in any value
+	_, err := NewConnector(map[string]string{"host": "db\x00local", "user": "u", "pass": "p'w", "dbname": "d"})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+
+	if !strings.Contains(err.Error(), "NUL byte") {
+		t.Errorf("expected the pgx cause, got %v", err)
+	}
+
+	if strings.Contains(err.Error(), "db\x00local") || strings.Contains(err.Error(), "p'w") {
+		t.Errorf("error leaks the connection string: %v", err)
 	}
 }
 
