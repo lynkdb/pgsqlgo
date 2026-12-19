@@ -17,7 +17,7 @@ package pgsqlgo
 import (
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -157,12 +157,12 @@ func (dc *DialectModeler) IndexList(tableName string) ([]*modeler.Index, error) 
 			nl := strings.IndexByte(indexDef, '(')
 			nr := strings.LastIndexByte(indexDef, ')')
 			if nl > 0 && nl < nr {
+				// keep the declared order, it is part of the index name
 				for _, v := range strings.Split(indexDef[nl+1:nr], ",") {
 					if v = strings.TrimSpace(v); v != "" {
 						cols = append(cols, v)
 					}
 				}
-				sort.Strings(cols)
 			}
 		}
 
@@ -680,11 +680,8 @@ func (dc *DialectModeler) SchemaSync(newds *modeler.Schema) error {
 
 				newIdxExist = true
 
-				sort.Strings(newidx.Columns)
-				sort.Strings(curidx.Columns)
-
 				if newidx.Type != curidx.Type ||
-					strings.Join(newidx.Columns, ",") != strings.Join(curidx.Columns, ",") {
+					!slices.Equal(newidx.Columns, curidx.Columns) {
 
 					newIdxChange = true
 				}
