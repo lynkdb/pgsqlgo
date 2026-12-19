@@ -418,23 +418,36 @@ func (dc *DialectModeler) ColumnDel(tableName string, col *modeler.Column) error
 	return dc.base.Exec(q).Err()
 }
 
-// ColumnSet alters an existing column to match col. NOT NULL is only ever
-// added, never dropped, since PostgreSQL refuses it on a primary key column.
+// ColumnSet alters an existing column to match col. It drops any existing
+// default before changing the column type, so PostgreSQL never fails trying to
+// cast an incompatible default to the new type.
 func (dc *DialectModeler) ColumnSet(tableName string, col *modeler.Column) error {
+	return dc.columnSet(tableName, col, false)
+}
 
-	col.Fix()
+// columnSet alters an existing column to match col. When isPrimaryKey is true,
+// NOT NULL is never dropped because PostgreSQL forbids nullable primary keys.
+func (dc *DialectModeler) columnSet(tableName string, col *modeler.Column, isPrimaryKey bool) error {
 
-	q := fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s TYPE %s;`,
-		dc.QuoteStr(tableName), dc.QuoteStr(col.Name), dialectColumnTypeFmt(col))
+	c := *col
+	c.Fix()
 
-	if col.NotNullAble {
-		q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET NOT NULL;`,
-			dc.QuoteStr(tableName), dc.QuoteStr(col.Name))
+	tbl := dc.QuoteStr(tableName)
+	colName := dc.QuoteStr(c.Name)
+
+	// drop the old default first so ALTER TYPE cannot fail casting it
+	q := fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s DROP DEFAULT;`, tbl, colName)
+	q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s TYPE %s;`, tbl, colName, dialectColumnTypeFmt(&c))
+
+	if c.NotNullAble {
+		q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET NOT NULL;`, tbl, colName)
+	} else if !isPrimaryKey {
+		q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s DROP NOT NULL;`, tbl, colName)
 	}
 
-	if col.IncrAble {
+	if c.IncrAble {
 
-		seqName := tableName + "__" + col.Name + "_seq"
+		seqName := tableName + "__" + c.Name + "_seq"
 
 		q0 := "CREATE SEQUENCE IF NOT EXISTS " + dc.QuoteStr(seqName) + " START 1 INCREMENT BY 1"
 		if err := dc.base.Exec(q0).Err(); err != nil {
@@ -442,16 +455,10 @@ func (dc *DialectModeler) ColumnSet(tableName string, col *modeler.Column) error
 		}
 
 		q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET DEFAULT nextval(%s);`,
-			dc.QuoteStr(tableName), dc.QuoteStr(col.Name), regclassLiteral(seqName))
+			tbl, colName, regclassLiteral(seqName))
 
-	} else if d := columnDefaultSql(col); d != "" {
-		q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s;`,
-			dc.QuoteStr(tableName), dc.QuoteStr(col.Name), d)
-
-	} else {
-		// a column without a default drops a stale one, so the sync converges
-		q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s DROP DEFAULT;`,
-			dc.QuoteStr(tableName), dc.QuoteStr(col.Name))
+	} else if d := columnDefaultSql(&c); d != "" {
+		q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s;`, tbl, colName, d)
 	}
 
 	return dc.base.Exec(q).Err()
@@ -820,7 +827,7 @@ func (dc *DialectModeler) SchemaSync(newds *modeler.Schema) error {
 			}
 
 			if colChange {
-				if err := dc.ColumnSet(newTable.Name, newcol); err != nil {
+				if err := dc.columnSet(newTable.Name, newcol, slices.Contains(pkey, newcol.Name)); err != nil {
 					return err
 				}
 			}

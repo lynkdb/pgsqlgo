@@ -566,3 +566,50 @@ func TestModelerQuotesSpecialIdentifiersInDDL(t *testing.T) {
 		}
 	}
 }
+
+func TestColumnSetDropsDefaultBeforeTypeAndDropsNotNull(t *testing.T) {
+	db, dc := newFakeConnector()
+
+	col := modeler.NewColumn("count", "int64", "", "0")
+	if err := dc.Modeler().ColumnSet("t", col); err != nil {
+		t.Fatal(err)
+	}
+
+	got := db.last()
+	dropIdx := strings.Index(got, `ALTER COLUMN "count" DROP DEFAULT;`)
+	typeIdx := strings.Index(got, `ALTER COLUMN "count" TYPE bigint;`)
+	if dropIdx < 0 || typeIdx < 0 || dropIdx >= typeIdx {
+		t.Fatalf("DROP DEFAULT must precede TYPE: got %s", got)
+	}
+	if !strings.Contains(got, `ALTER COLUMN "count" DROP NOT NULL;`) {
+		t.Errorf("expected DROP NOT NULL for nullable column: got %s", got)
+	}
+}
+
+func TestSchemaSyncNotNullHandling(t *testing.T) {
+	db, dc := newFakeConnector(auditCatalogRtT()...)
+
+	tbl := auditTableRtT()
+	for _, c := range tbl.Columns {
+		switch c.Name {
+		case "n":
+			// non-PK column changed from NOT NULL to nullable
+			c.NotNullAble = false
+		case "id":
+			// PK column changed type/incr with NotNullAble=false must not drop NOT NULL
+			c.NotNullAble = false
+			c.IncrAble = false
+		}
+	}
+
+	if err := dc.Modeler().SchemaSync(&modeler.Schema{Tables: []*modeler.Table{tbl}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if !db.has(`ALTER TABLE "rt_t" ALTER COLUMN "n" DROP NOT NULL;`) {
+		t.Errorf("expected DROP NOT NULL on non-PK column n: %v", db.stmts)
+	}
+	if db.has(`ALTER TABLE "rt_t" ALTER COLUMN "id" DROP NOT NULL;`) {
+		t.Errorf("must not DROP NOT NULL on primary key column id: %v", db.stmts)
+	}
+}
