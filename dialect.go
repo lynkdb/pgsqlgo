@@ -55,6 +55,7 @@ var dialectColumnTypes = map[string]string{
 	"text[]":    "text[]",
 	"json":      "jsonb",
 	"bytes":     "bytea",
+	"blob":      "bytea",
 
 	"date":     "date",
 	"datetime": "timestamp with time zone",

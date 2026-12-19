@@ -337,3 +337,12 @@ func TestSchemaSyncDetectsChanges(t *testing.T) {
 		t.Errorf("unchanged columns were altered: %v", db.stmts)
 	}
 }
+
+func TestColumnChangedBlobMatchesBytes(t *testing.T) {
+	schemaCol := modeler.NewColumn("payload", modeler.ColumnType_Blob, "", "")
+	catalogCol := modeler.NewColumn("payload", "bytes", "", "")
+
+	if columnChanged(schemaCol, catalogCol, nil) {
+		t.Errorf("expected blob schema column to match bytes catalog column")
+	}
+}

@@ -138,6 +138,10 @@ func TestDialectColumnTypeFmt(t *testing.T) {
 			out: "bytea",
 		},
 		{
+			col: &modeler.Column{Name: "f1", Type: modeler.ColumnType_Blob},
+			out: "bytea",
+		},
+		{
 			// modeler.ColumnType_* constants are uppercase
 			col: &modeler.Column{Name: "f1", Type: modeler.ColumnType_Int64},
 			out: "bigint",
