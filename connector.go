@@ -18,6 +18,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -121,7 +123,8 @@ func newDialect(db *sql.DB, dbName string) *Dialect {
 }
 
 // Upsert inserts a row, or on conflict of the given keys updates the
-// remaining columns from the EXCLUDED row (INSERT ... ON CONFLICT DO UPDATE).
+// row columns from the EXCLUDED row (INSERT ... ON CONFLICT DO UPDATE).
+// A key that is already part of the row is bound once.
 func (dc *Dialect) Upsert(tableName string, item map[string]any, keys map[string]any) lynktable.Result {
 
 	if len(item) == 0 || len(keys) == 0 {
@@ -132,17 +135,21 @@ func (dc *Dialect) Upsert(tableName string, item map[string]any, keys map[string
 		cols, vars, vals, sets, pkeys = []string{}, []string{}, []any{}, []string{}, []string{}
 	)
 
-	for key, val := range item {
+	// sorted keys keep the statement text stable across calls, so the
+	// prepared statement plan can be reused
+	for _, key := range slices.Sorted(maps.Keys(item)) {
 		cols = append(cols, dialectQuoteStr(key))
 		vars = append(vars, "?")
-		vals = append(vals, val)
+		vals = append(vals, item[key])
 		sets = append(sets, fmt.Sprintf("%s = EXCLUDED.%s", dialectQuoteStr(key), dialectQuoteStr(key)))
 	}
 
-	for key, val := range keys {
-		cols = append(cols, dialectQuoteStr(key))
-		vars = append(vars, "?")
-		vals = append(vals, val)
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
+		if _, ok := item[key]; !ok {
+			cols = append(cols, dialectQuoteStr(key))
+			vars = append(vars, "?")
+			vals = append(vals, keys[key])
+		}
 		pkeys = append(pkeys, dialectQuoteStr(key))
 	}
 

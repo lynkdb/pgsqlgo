@@ -15,6 +15,7 @@
 package pgsqlgo
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -127,6 +128,52 @@ func TestNewConfig(t *testing.T) {
 			cfg.Database != test.database || cfg.SSLMode != test.sslMode ||
 			cfg.ConnectTimeout != test.timeout {
 			t.Errorf("%s: got %+v", test.name, cfg)
+		}
+	}
+}
+
+func TestUpsert(t *testing.T) {
+
+	tests := []struct {
+		name string
+		item map[string]any
+		keys map[string]any
+
+		sql string
+		num int
+	}{
+		{
+			// the key is part of the row, as in the common call shape
+			name: "key in row",
+			item: map[string]any{"id": int64(1), "name": "a"},
+			keys: map[string]any{"id": int64(1)},
+			sql:  `INSERT INTO "up_t" ("id","name") VALUES ($1,$2) ON CONFLICT ("id") DO UPDATE SET "id" = EXCLUDED."id","name" = EXCLUDED."name"`,
+			num:  2,
+		},
+		{
+			name: "composite keys outside the row",
+			item: map[string]any{"name": "a"},
+			keys: map[string]any{"tenant": int64(1), "id": int64(2)},
+			sql:  `INSERT INTO "up_t" ("name","id","tenant") VALUES ($1,$2,$3) ON CONFLICT ("id","tenant") DO UPDATE SET "name" = EXCLUDED."name"`,
+			num:  3,
+		},
+	}
+
+	for _, test := range tests {
+
+		db, dc := newFakeConnector()
+
+		if rs := dc.Upsert("up_t", test.item, test.keys); rs.Err() != nil {
+			t.Errorf("%s: %v", test.name, rs.Err())
+			continue
+		}
+
+		if got := db.last(); got != test.sql {
+			t.Errorf("%s: got %s, want %s", test.name, got, test.sql)
+		}
+
+		if n := strings.Count(db.last(), "$"); n != test.num {
+			t.Errorf("%s: got %d bound vars, want %d", test.name, n, test.num)
 		}
 	}
 }
