@@ -90,15 +90,9 @@ func (fr *Filter) Parse() (where string, params []interface{}) {
 		return
 	}
 
-	for i, p := range fr.params {
+	conds := make([]string, len(fr.params))
 
-		if i > 0 {
-			if p.isOr {
-				where += "OR "
-			} else {
-				where += "AND "
-			}
-		}
+	for i, p := range fr.params {
 
 		operator := ""
 
@@ -114,21 +108,51 @@ func (fr *Filter) Parse() (where string, params []interface{}) {
 			operator = "= ?"
 		}
 
-		if len(p.exprs) > 1 && p.exprs[1] == "in" && len(p.args) > 1 {
+		if p.exprs[1] == "in" && len(p.args) > 1 {
 
 			res := []string{}
 			for i := 0; i < len(p.args); i++ {
 				res = append(res, "?")
 			}
 
-			where += fmt.Sprintf("%s IN (%s) ", dialectQuoteStr(p.exprs[0]), strings.Join(res, ","))
+			conds[i] = fmt.Sprintf("%s IN (%s)", dialectQuoteStr(p.exprs[0]), strings.Join(res, ","))
 			params = append(params, p.args...)
 
 		} else {
 
-			where += fmt.Sprintf("%s %s ", dialectQuoteStr(p.exprs[0]), operator)
+			conds[i] = fmt.Sprintf("%s %s", dialectQuoteStr(p.exprs[0]), operator)
 			params = append(params, p.args[0])
 		}
+	}
+
+	// parenthesize every OR chain, so a AND b OR c AND d keeps the AND
+	// conditions around the alternatives instead of losing them to the
+	// SQL precedence of AND over OR
+	open := false
+	for i := 1; i < len(conds); i++ {
+		if fr.params[i].isOr {
+			if !open {
+				conds[i-1] = "(" + conds[i-1]
+				open = true
+			}
+		} else if open {
+			conds[i-1] += ")"
+			open = false
+		}
+	}
+	if open {
+		conds[len(conds)-1] += ")"
+	}
+
+	for i, c := range conds {
+		if i > 0 {
+			if fr.params[i].isOr {
+				where += "OR "
+			} else {
+				where += "AND "
+			}
+		}
+		where += c + " "
 	}
 
 	return

@@ -160,24 +160,57 @@ func TestDialectColumnTypeFmt(t *testing.T) {
 
 func TestFilterParse(t *testing.T) {
 
-	fr := NewFilter()
-	fr.And("id", 1)
-	fr.And("name.like", "%a%")
-	fr.Or("state.in", 1, 2, 3)
+	tests := []struct {
+		name   string
+		build  func() lynktable.Filter
+		where  string
+		params int
+	}{
+		{
+			name: "and only",
+			build: func() lynktable.Filter {
+				return NewFilter().And("id", 1).And("name", "a")
+			},
+			where:  `"id" = ? AND "name" = ? `,
+			params: 2,
+		},
+		{
+			name: "or chain keeps the and conditions",
+			build: func() lynktable.Filter {
+				return NewFilter().And("a", 1).Or("b", 2).And("c", 3)
+			},
+			where:  `("a" = ? OR "b" = ?) AND "c" = ? `,
+			params: 3,
+		},
+		{
+			name: "long or chain",
+			build: func() lynktable.Filter {
+				return NewFilter().And("a", 1).And("b", 2).Or("c", 3).Or("d", 4).And("e", 5)
+			},
+			where:  `"a" = ? AND ("b" = ? OR "c" = ? OR "d" = ?) AND "e" = ? `,
+			params: 5,
+		},
+		{
+			name: "operators",
+			build: func() lynktable.Filter {
+				return NewFilter().And("id", 1).And("name.like", "%a%").Or("state.in", 1, 2, 3)
+			},
+			where:  `"id" = ? AND ("name" LIKE ? OR "state" IN (?,?,?)) `,
+			params: 5,
+		},
+	}
 
-	where, params := fr.Parse()
+	for _, test := range tests {
 
-	if !strings.Contains(where, `"id" = ?`) {
-		t.Errorf("where: got %s", where)
-	}
-	if !strings.Contains(where, `"name" LIKE ?`) {
-		t.Errorf("where: got %s", where)
-	}
-	if !strings.Contains(where, `"state" IN (?,?,?)`) {
-		t.Errorf("where: got %s", where)
-	}
-	if len(params) != 5 {
-		t.Errorf("params: got %d, want 5", len(params))
+		where, params := test.build().Parse()
+
+		if where != test.where {
+			t.Errorf("%s: got %q, want %q", test.name, where, test.where)
+		}
+
+		if len(params) != test.params {
+			t.Errorf("%s: params: got %d, want %d", test.name, len(params), test.params)
+		}
 	}
 }
 
