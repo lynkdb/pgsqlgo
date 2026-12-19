@@ -783,5 +783,5 @@ func (dc *DialectModeler) Schema() (*modeler.Schema, error) {
 }
 
 func (dc *DialectModeler) QuoteStr(str string) string {
-	return dialectQuote + str + dialectQuote
+	return quoteIdent(str)
 }

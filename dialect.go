@@ -181,7 +181,12 @@ func dialectQuoteStr(name string) string {
 		}
 	}
 
-	return dialectQuote + name + dialectQuote
+	return quoteIdent(name)
+}
+
+// quoteIdent quotes an identifier, doubling any embedded quote character.
+func quoteIdent(name string) string {
+	return dialectQuote + strings.ReplaceAll(name, dialectQuote, dialectQuote+dialectQuote) + dialectQuote
 }
 
 type Dialect struct {
@@ -200,7 +205,7 @@ func (dc *Dialect) Modeler() modeler.Modeler {
 }
 
 func (dc *Dialect) QuoteStr(str string) string {
-	return dialectQuote + str + dialectQuote
+	return quoteIdent(str)
 }
 
 func (dc *Dialect) NewFilter() lynktable.Filter {

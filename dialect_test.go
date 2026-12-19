@@ -88,6 +88,7 @@ func TestDialectQuoteStr(t *testing.T) {
 		{"id", `"id"`},
 		{"COUNT(*)", "COUNT(*)"},
 		{"now()", `"now()"`},
+		{`a"b`, `"a""b"`},
 	}
 
 	for _, test := range tests {
