@@ -18,45 +18,89 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 	"github.com/lynkdb/lynkapi/go/lynktable"
 )
 
-// NewConnector opens a PostgreSQL connection pool.
+// dialectConnectTimeout bounds the dial attempt unless "connect_timeout" is set.
+const dialectConnectTimeout = 5 * time.Second
+
+// NewConnector opens a PostgreSQL connection pool and verifies it is
+// reachable, so a configuration mistake fails here instead of at the first query.
 //
 // Supported option keys:
 //   - "host", "port", "user", "pass", "dbname" for a TCP connection
 //   - "socket", "user", "pass", "dbname" for a unix domain socket connection
+//   - "sslmode" (lib/pq mode, default "disable") and "connect_timeout" (seconds), both optional
 func NewConnector(opts map[string]string) (lynktable.Connector, error) {
 
-	var dsn string
-
-	if v := opts["host"]; v != "" {
-
-		dsn = fmt.Sprintf(
-			"host=%s port=%s user=%s password=%s dbname=%s sslmode=disable",
-			v, opts["port"], opts["user"], opts["pass"], opts["dbname"],
-		)
-
-	} else if v := opts["socket"]; v != "" {
-
-		dsn = fmt.Sprintf(
-			"host=%s user=%s password=%s dbname=%s sslmode=disable",
-			v, opts["user"], opts["pass"], opts["dbname"],
-		)
-
-	} else {
-		return nil, errors.New("Incorrect configuration")
-	}
-
-	db, err := sql.Open("postgres", dsn)
+	cfg, err := newConfig(opts)
 	if err != nil {
 		return nil, err
 	}
 
-	return newDialect(db, opts["dbname"]), nil
+	conn, err := pq.NewConnectorConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	db := sql.OpenDB(conn)
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, err
+	}
+
+	return newDialect(db, cfg.Database), nil
+}
+
+// newConfig maps the option keys onto a typed lib/pq configuration, which
+// unlike a text DSN cannot be corrupted by empty or special-character values.
+func newConfig(opts map[string]string) (pq.Config, error) {
+
+	host, socket := opts["host"], opts["socket"]
+	if host == "" && socket == "" {
+		return pq.Config{}, errors.New("Incorrect configuration")
+	}
+
+	if host == "" {
+		host = socket
+	}
+
+	cfg := pq.Config{
+		Host:           host,
+		Port:           5432,
+		User:           opts["user"],
+		Password:       opts["pass"],
+		Database:       opts["dbname"],
+		SSLMode:        pq.SSLModeDisable,
+		ConnectTimeout: dialectConnectTimeout,
+	}
+
+	if v := opts["port"]; v != "" {
+		port, err := strconv.ParseUint(v, 10, 16)
+		if err != nil {
+			return pq.Config{}, fmt.Errorf("Incorrect port %q: %w", v, err)
+		}
+		cfg.Port = uint16(port)
+	}
+
+	if v := opts["sslmode"]; v != "" {
+		cfg.SSLMode = pq.SSLMode(v)
+	}
+
+	if v := opts["connect_timeout"]; v != "" {
+		sec, err := strconv.Atoi(v)
+		if err != nil || sec <= 0 {
+			return pq.Config{}, fmt.Errorf("Incorrect connect_timeout %q", v)
+		}
+		cfg.ConnectTimeout = time.Duration(sec) * time.Second
+	}
+
+	return cfg, nil
 }
 
 // newDialect wraps a *sql.DB with the PostgreSQL dialect hooks.
