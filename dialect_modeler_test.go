@@ -16,6 +16,7 @@ package pgsqlgo
 
 import (
 	"database/sql/driver"
+	"strings"
 	"testing"
 
 	"github.com/lynkdb/lynkapi/go/lynktable/modeler"
@@ -137,5 +138,55 @@ func TestIndexSet(t *testing.T) {
 	want := `ALTER TABLE "uq_t" DROP CONSTRAINT IF EXISTS uq_t__email_uni; DROP INDEX IF EXISTS uq_t__email_uni; CREATE UNIQUE INDEX uq_t__email_uni ON "uq_t" ("email")`
 	if got := db.last(); got != want {
 		t.Errorf("IndexSet: got %s, want %s", got, want)
+	}
+}
+
+func TestColumnDefaultSql(t *testing.T) {
+
+	tests := []struct {
+		col *modeler.Column
+		out string
+	}{
+		{&modeler.Column{Type: "int64", Default: "0"}, "0"},
+		{&modeler.Column{Type: "bool", Default: "false"}, "false"},
+		{&modeler.Column{Type: "datetime", Default: "now()"}, "now()"},
+		{&modeler.Column{Type: "datetime", Default: "CURRENT_TIMESTAMP"}, "CURRENT_TIMESTAMP"},
+		{&modeler.Column{Type: "varchar", Default: "it's"}, "'it''s'"},
+		{&modeler.Column{Type: "varchar", Default: ""}, ""},
+		{&modeler.Column{Type: "varchar", Default: "null"}, ""},
+		// an unknown call is data, not SQL
+		{&modeler.Column{Type: "varchar", Default: "pg_sleep(10)"}, "'pg_sleep(10)'"},
+	}
+
+	for _, test := range tests {
+		if out := columnDefaultSql(test.col); out != test.out {
+			t.Errorf("default %q on %s: got %s, want %s", test.col.Default, test.col.Type, out, test.out)
+		}
+	}
+}
+
+func TestColumnDefaultsInDDL(t *testing.T) {
+
+	db, dc := newFakeConnector()
+
+	tbl := modeler.NewTable("ts_t", "", "UTF8")
+	tbl.AddColumn(modeler.NewColumn("id", "int64", "", ""))
+	tbl.AddColumn(modeler.NewColumn("ts", "datetime", "", "now()"))
+
+	if err := dc.Modeler().TableSync(tbl); err != nil {
+		t.Fatal(err)
+	}
+
+	if !db.has(`"ts" timestamp with time zone DEFAULT now()`) {
+		t.Errorf("TableSync: got %v", db.stmts)
+	}
+
+	// a cleared default is dropped so the column converges
+	if err := dc.Modeler().ColumnSet("ts_t", modeler.NewColumn("ts", "datetime", "", "")); err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(db.last(), `ALTER COLUMN "ts" DROP DEFAULT;`) {
+		t.Errorf("ColumnSet: got %s", db.last())
 	}
 }

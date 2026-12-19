@@ -209,17 +209,47 @@ func (dc *DialectModeler) columnTypeSql(col *modeler.Column) string {
 		q += " NOT NULL"
 	}
 
-	if !col.IncrAble && col.Default != "" {
-		if col.Default == "null" {
-			q += " DEFAULT NULL"
-		} else if col.IsNumber() || col.IsBool() {
-			q += " DEFAULT " + col.Default
-		} else {
-			q += " DEFAULT '" + col.Default + "'"
+	if !col.IncrAble {
+		if d := columnDefaultSql(col); d != "" {
+			q += " DEFAULT " + d
 		}
 	}
 
 	return fmt.Sprintf(`%s %s`, dc.QuoteStr(col.Name), q)
+}
+
+// dialectDefaultFuncs are niladic functions accepted as a column DEFAULT
+// without quoting.
+var dialectDefaultFuncs = map[string]bool{
+	"now":               true,
+	"current_timestamp": true,
+	"current_date":      true,
+	"current_time":      true,
+	"localtimestamp":    true,
+	"gen_random_uuid":   true,
+}
+
+// columnDefaultSql renders the value of a DEFAULT clause for col: numbers,
+// booleans and known niladic functions are written as is, anything else as a
+// string literal. It returns "" when col has no default.
+func columnDefaultSql(col *modeler.Column) string {
+
+	v := strings.TrimSpace(col.Default)
+
+	if v == "" || v == "null" {
+		return ""
+	}
+
+	name := strings.ToLower(v)
+	if n := strings.IndexByte(name, '('); n > 0 {
+		name = name[:n]
+	}
+
+	if dialectDefaultFuncs[name] || col.IsNumber() || col.IsBool() {
+		return v
+	}
+
+	return "'" + strings.ReplaceAll(v, "'", "''") + "'"
 }
 
 func (dc *DialectModeler) ColumnSync(tableName string, col *modeler.Column) error {
@@ -279,14 +309,13 @@ func (dc *DialectModeler) ColumnSet(tableName string, col *modeler.Column) error
 				dc.QuoteStr(tableName), dc.QuoteStr(col.Name))
 		}
 
-		if col.Default != "" {
-			if col.IsNumber() || col.IsBool() {
-				q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s;`,
-					dc.QuoteStr(tableName), dc.QuoteStr(col.Name), col.Default)
-			} else {
-				q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '%s';`,
-					dc.QuoteStr(tableName), dc.QuoteStr(col.Name), col.Default)
-			}
+		// a column without a default drops a stale one, so the sync converges
+		if d := columnDefaultSql(col); d != "" {
+			q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s;`,
+				dc.QuoteStr(tableName), dc.QuoteStr(col.Name), d)
+		} else {
+			q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s DROP DEFAULT;`,
+				dc.QuoteStr(tableName), dc.QuoteStr(col.Name))
 		}
 	}
 
