@@ -175,14 +175,82 @@ func dialectQuoteStr(name string) string {
 		return name
 	}
 
-	if n := strings.IndexByte(name, '('); n > 0 {
-		upName := strings.ToUpper(name)
-		if dialectAllowFuncs[upName[:n]] {
-			return name
+	if strings.HasSuffix(name, ")") {
+		if n := strings.IndexByte(name, '('); n > 0 {
+			upName := strings.ToUpper(name[:n])
+			if dialectAllowFuncs[upName] && isSafeFuncArgs(name[n+1:len(name)-1]) {
+				return name
+			}
 		}
 	}
 
 	return quoteIdent(name)
+}
+
+// isSafeFuncArgs validates the argument list of an allowlisted SQL function
+// call. Only empty, "*", simple or table-qualified identifiers, unsigned
+// integers, and single-quoted simple identifiers are accepted.
+func isSafeFuncArgs(args string) bool {
+	args = strings.TrimSpace(args)
+	if args == "" || args == "*" {
+		return true
+	}
+
+	for _, part := range strings.Split(args, ",") {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			return false
+		}
+		if len(p) >= 2 && p[0] == '\'' && p[len(p)-1] == '\'' {
+			if !isSimpleIdent(p[1 : len(p)-1]) {
+				return false
+			}
+			continue
+		}
+		if isUnsignedInt(p) || isQualifiedIdent(p) {
+			continue
+		}
+		return false
+	}
+
+	return true
+}
+
+func isQualifiedIdent(s string) bool {
+	if dot := strings.IndexByte(s, '.'); dot >= 0 {
+		return isSimpleIdent(s[:dot]) && isSimpleIdent(s[dot+1:])
+	}
+	return isSimpleIdent(s)
+}
+
+func isSimpleIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isLetter {
+			return false
+		}
+		if !isLetter && !isDigit {
+			return false
+		}
+	}
+	return true
+}
+
+func isUnsignedInt(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // quoteIdent quotes an identifier, doubling any embedded quote character.

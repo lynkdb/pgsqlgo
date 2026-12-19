@@ -87,8 +87,23 @@ func TestDialectQuoteStr(t *testing.T) {
 		{"*", "*"},
 		{"id", `"id"`},
 		{"COUNT(*)", "COUNT(*)"},
+		{"COUNT(id)", "COUNT(id)"},
+		{"LENGTH(name)", "LENGTH(name)"},
+		{"LASTVAL()", "LASTVAL()"},
+		{"NEXTVAL('t__id_seq')", "NEXTVAL('t__id_seq')"},
+		{"MAX(t.score)", "MAX(t.score)"},
+		{"MOD(id, 10)", "MOD(id, 10)"},
 		{"now()", `"now()"`},
 		{`a"b`, `"a""b"`},
+		// injection payloads must be quoted as identifiers
+		{"COUNT(*); DROP TABLE users; --", `"COUNT(*); DROP TABLE users; --"`},
+		{"MAX((SELECT pass FROM users))", `"MAX((SELECT pass FROM users))"`},
+		{"MAX(1)=1 OR 1=1 --", `"MAX(1)=1 OR 1=1 --"`},
+		{"COUNT(*) FROM users", `"COUNT(*) FROM users"`},
+		{"MAX(a) UNION SELECT 1 -- )", `"MAX(a) UNION SELECT 1 -- )"`},
+		{"NEXTVAL('a''b')", `"NEXTVAL('a''b')"`},
+		{"MAX(a..b)", `"MAX(a..b)"`},
+		{"MAX(a, )", `"MAX(a, )"`},
 	}
 
 	for _, test := range tests {

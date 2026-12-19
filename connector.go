@@ -169,7 +169,7 @@ func newDialect(db *sql.DB, dbName string) *Dialect {
 
 	base, _ := lynktable.NewBase(db) // never fails
 	base.BindVar = dialectStmtBindVar
-	base.QuoteStr = dialectQuoteStr
+	base.QuoteStr = quoteIdent
 
 	for k, v := range dialectStmts {
 		base.StmtSet(k, v)
@@ -197,23 +197,23 @@ func (dc *Dialect) Upsert(tableName string, item map[string]any, keys map[string
 	// sorted keys keep the statement text stable across calls, so the
 	// prepared statement plan can be reused
 	for _, key := range slices.Sorted(maps.Keys(item)) {
-		cols = append(cols, dialectQuoteStr(key))
+		cols = append(cols, quoteIdent(key))
 		vars = append(vars, "?")
 		vals = append(vals, item[key])
-		sets = append(sets, fmt.Sprintf("%s = EXCLUDED.%s", dialectQuoteStr(key), dialectQuoteStr(key)))
+		sets = append(sets, fmt.Sprintf("%s = EXCLUDED.%s", quoteIdent(key), quoteIdent(key)))
 	}
 
 	for _, key := range slices.Sorted(maps.Keys(keys)) {
 		if _, ok := item[key]; !ok {
-			cols = append(cols, dialectQuoteStr(key))
+			cols = append(cols, quoteIdent(key))
 			vars = append(vars, "?")
 			vals = append(vals, keys[key])
 		}
-		pkeys = append(pkeys, dialectQuoteStr(key))
+		pkeys = append(pkeys, quoteIdent(key))
 	}
 
 	q := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s) ON CONFLICT (%s) DO UPDATE SET %s",
-		dialectQuoteStr(tableName),
+		quoteIdent(tableName),
 		strings.Join(cols, ","),
 		strings.Join(vars, ","),
 		strings.Join(pkeys, ","),
