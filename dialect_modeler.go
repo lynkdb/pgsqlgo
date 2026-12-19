@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/lynkdb/lynkapi/go/lynktable"
 	"github.com/lynkdb/lynkapi/go/lynktable/modeler"
@@ -48,14 +49,14 @@ func (dc *DialectModeler) IndexSync(tableName string, index *modeler.Index) erro
 
 	idxName := index.NameKey(tableName)
 
-	// CREATE UNIQUE INDEX user_uid_uni ON "user" (uid)
+	// CREATE UNIQUE INDEX "user__uid_uni" ON "user" ("uid")
 	var q string
 	if index.Type == modeler.IndexTypePrimaryKey {
-		q = fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s PRIMARY KEY (\"%s\")",
-			dc.QuoteStr(tableName), idxName, strings.Join(index.Columns, `","`))
+		q = fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s PRIMARY KEY (%s)",
+			dc.QuoteStr(tableName), dc.QuoteStr(idxName), quoteColumns(index.Columns))
 	} else {
-		q = fmt.Sprintf("CREATE %s %s ON %s (\"%s\")",
-			action, idxName, dc.QuoteStr(tableName), strings.Join(index.Columns, `","`))
+		q = fmt.Sprintf("CREATE %s %s ON %s (%s)",
+			action, dc.QuoteStr(idxName), dc.QuoteStr(tableName), quoteColumns(index.Columns))
 	}
 
 	return dc.base.Exec(q).Err()
@@ -64,8 +65,9 @@ func (dc *DialectModeler) IndexSync(tableName string, index *modeler.Index) erro
 // indexDropSQL removes an index whether it was created as a plain index or as
 // a UNIQUE constraint, whose backing index DROP INDEX alone refuses to drop.
 func (dc *DialectModeler) indexDropSQL(tableName, idxName string) string {
+	quotedIdx := dc.QuoteStr(idxName)
 	return fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT IF EXISTS %s; DROP INDEX IF EXISTS %s",
-		dc.QuoteStr(tableName), idxName, idxName)
+		dc.QuoteStr(tableName), quotedIdx, quotedIdx)
 }
 
 func (dc *DialectModeler) IndexDel(tableName string, index *modeler.Index) error {
@@ -83,19 +85,20 @@ func (dc *DialectModeler) IndexSet(tableName string, index *modeler.Index) error
 	var q string
 
 	idxName := index.NameKey(tableName)
+	quotedIdx := dc.QuoteStr(idxName)
 
 	switch index.Type {
 	case modeler.IndexTypePrimaryKey:
 
 	case modeler.IndexTypeIndex:
 		q = dc.indexDropSQL(tableName, idxName) +
-			fmt.Sprintf("; CREATE INDEX %s ON %s (\"%s\")",
-				idxName, dc.QuoteStr(tableName), strings.Join(index.Columns, `","`))
+			fmt.Sprintf("; CREATE INDEX %s ON %s (%s)",
+				quotedIdx, dc.QuoteStr(tableName), quoteColumns(index.Columns))
 
 	case modeler.IndexTypeUnique:
 		q = dc.indexDropSQL(tableName, idxName) +
-			fmt.Sprintf("; CREATE UNIQUE INDEX %s ON %s (\"%s\")",
-				idxName, dc.QuoteStr(tableName), strings.Join(index.Columns, `","`))
+			fmt.Sprintf("; CREATE UNIQUE INDEX %s ON %s (%s)",
+				quotedIdx, dc.QuoteStr(tableName), quoteColumns(index.Columns))
 
 	default:
 		return errors.New("Invalid Index Type Set")
@@ -152,24 +155,11 @@ func (dc *DialectModeler) IndexList(tableName string) ([]*modeler.Index, error) 
 			indexName = rs.Field("indexname").String()
 			indexDef  = rs.Field("indexdef").String()
 
-			cols  = []string{}
+			cols  = parseIndexDefColumns(indexDef)
 			exist = false
 
 			indexType modeler.IndexType
 		)
-
-		if indexDef != "" {
-			nl := strings.IndexByte(indexDef, '(')
-			nr := strings.LastIndexByte(indexDef, ')')
-			if nl > 0 && nl < nr {
-				// keep the declared order, it is part of the index name
-				for _, v := range strings.Split(indexDef[nl+1:nr], ",") {
-					if v = strings.TrimSpace(v); v != "" {
-						cols = append(cols, v)
-					}
-				}
-			}
-		}
 
 		// indexes named by Index.NameKey(), e.g. "<table>__<cols>_idx"
 		if strings.HasSuffix(indexName, "_idx") {
@@ -182,12 +172,22 @@ func (dc *DialectModeler) IndexList(tableName string) ([]*modeler.Index, error) 
 		} else if strings.HasPrefix(indexName, "uni_") {
 			indexType = modeler.IndexTypeUnique
 
+		} else if len(indexName) == pgIdentMaxBytes &&
+			strings.HasPrefix(indexName, strings.ToLower(tableName)+"__") {
+			// PostgreSQL silently truncates identifiers longer than 63 bytes,
+			// which can drop the trailing "_idx" or "_uni" suffix.
+			if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(indexDef)), "CREATE UNIQUE INDEX ") {
+				indexType = modeler.IndexTypeUnique
+			} else {
+				indexType = modeler.IndexTypeIndex
+			}
+
 		} else {
 			continue
 		}
 
 		for _, v := range indexes {
-			if v.NameKey(tableName) == indexName {
+			if pgIdentTruncate(v.NameKey(tableName)) == indexName {
 				exist = true
 				break
 			}
@@ -199,6 +199,104 @@ func (dc *DialectModeler) IndexList(tableName string) ([]*modeler.Index, error) 
 	}
 
 	return indexes, nil
+}
+
+const pgIdentMaxBytes = 63
+
+func quoteColumns(cols []string) string {
+	quoted := make([]string, len(cols))
+	for i, col := range cols {
+		quoted[i] = quoteIdent(col)
+	}
+	return strings.Join(quoted, ",")
+}
+
+func regclassLiteral(name string) string {
+	return "'" + strings.ReplaceAll(quoteIdent(name), "'", "''") + "'"
+}
+
+func pgIdentTruncate(name string) string {
+	if len(name) <= pgIdentMaxBytes {
+		return name
+	}
+	n := pgIdentMaxBytes
+	for n > 0 && !utf8.RuneStart(name[n]) {
+		n--
+	}
+	return name[:n]
+}
+
+// parseIndexDefColumns extracts the ordered column names from the first
+// parenthesized column list of pg_indexes.indexdef, ignoring trailing clauses
+// such as INCLUDE (...) or WHERE (...), and unquoting double-quoted identifiers.
+func parseIndexDefColumns(indexDef string) []string {
+	var cols []string
+
+	inQuote := false
+	start := -1
+	for i := 0; i < len(indexDef); i++ {
+		c := indexDef[i]
+		if c == '"' {
+			if inQuote && i+1 < len(indexDef) && indexDef[i+1] == '"' {
+				i++
+				continue
+			}
+			inQuote = !inQuote
+			continue
+		}
+		if !inQuote && c == '(' {
+			start = i + 1
+			break
+		}
+	}
+	if start < 0 {
+		return cols
+	}
+
+	depth := 1
+	inQuote = false
+	itemStart := start
+	addItem := func(raw string) {
+		v := strings.TrimSpace(raw)
+		if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+			v = strings.ReplaceAll(v[1:len(v)-1], `""`, `"`)
+		}
+		if v != "" {
+			cols = append(cols, v)
+		}
+	}
+
+	for i := start; i < len(indexDef); i++ {
+		c := indexDef[i]
+		if c == '"' {
+			if inQuote && i+1 < len(indexDef) && indexDef[i+1] == '"' {
+				i++
+				continue
+			}
+			inQuote = !inQuote
+			continue
+		}
+		if inQuote {
+			continue
+		}
+		switch c {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				addItem(indexDef[itemStart:i])
+				return cols
+			}
+		case ',':
+			if depth == 1 {
+				addItem(indexDef[itemStart:i])
+				itemStart = i + 1
+			}
+		}
+	}
+
+	return cols
 }
 
 func (dc *DialectModeler) columnTypeSql(col *modeler.Column) string {
@@ -296,7 +394,7 @@ func (dc *DialectModeler) ColumnSync(tableName string, col *modeler.Column) erro
 	seqName := tableName + "__" + col.Name + "_seq"
 
 	if col.IncrAble {
-		q := "CREATE SEQUENCE IF NOT EXISTS " + seqName + " START 1 INCREMENT BY 1"
+		q := "CREATE SEQUENCE IF NOT EXISTS " + dc.QuoteStr(seqName) + " START 1 INCREMENT BY 1"
 		if err := dc.base.Exec(q).Err(); err != nil {
 			return err
 		}
@@ -306,7 +404,7 @@ func (dc *DialectModeler) ColumnSync(tableName string, col *modeler.Column) erro
 		dc.QuoteStr(tableName), dc.columnTypeSql(col))
 
 	if col.IncrAble {
-		q += fmt.Sprintf(` DEFAULT nextval('%s')`, seqName)
+		q += fmt.Sprintf(` DEFAULT nextval(%s)`, regclassLiteral(seqName))
 	}
 
 	return dc.base.Exec(q).Err()
@@ -338,13 +436,13 @@ func (dc *DialectModeler) ColumnSet(tableName string, col *modeler.Column) error
 
 		seqName := tableName + "__" + col.Name + "_seq"
 
-		q0 := "CREATE SEQUENCE IF NOT EXISTS " + seqName + " START 1 INCREMENT BY 1"
+		q0 := "CREATE SEQUENCE IF NOT EXISTS " + dc.QuoteStr(seqName) + " START 1 INCREMENT BY 1"
 		if err := dc.base.Exec(q0).Err(); err != nil {
 			return err
 		}
 
-		q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET DEFAULT nextval('%s');`,
-			dc.QuoteStr(tableName), dc.QuoteStr(col.Name), seqName)
+		q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET DEFAULT nextval(%s);`,
+			dc.QuoteStr(tableName), dc.QuoteStr(col.Name), regclassLiteral(seqName))
 
 	} else if d := columnDefaultSql(col); d != "" {
 		q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s;`,
@@ -558,13 +656,13 @@ func (dc *DialectModeler) TableSync(table *modeler.Table) error {
 		seqName := table.Name + "__" + col.Name + "_seq"
 
 		if col.IncrAble {
-			pq += fmt.Sprintf("CREATE SEQUENCE IF NOT EXISTS %s START 1 INCREMENT BY 1;\n", seqName)
+			pq += fmt.Sprintf("CREATE SEQUENCE IF NOT EXISTS %s START 1 INCREMENT BY 1;\n", dc.QuoteStr(seqName))
 		}
 
 		q += fmt.Sprintf("\n%s", dc.columnTypeSql(col))
 
 		if col.IncrAble {
-			q += fmt.Sprintf(` DEFAULT nextval('%s')`, seqName)
+			q += fmt.Sprintf(` DEFAULT nextval(%s)`, regclassLiteral(seqName))
 		}
 
 		q += ","
@@ -578,16 +676,15 @@ func (dc *DialectModeler) TableSync(table *modeler.Table) error {
 		switch index.Type {
 
 		case modeler.IndexTypePrimaryKey:
-			q += fmt.Sprintf("\nPRIMARY KEY (\"%s\"),",
-				strings.Join(index.Columns, `","`))
+			q += fmt.Sprintf("\nPRIMARY KEY (%s),", quoteColumns(index.Columns))
 
 		case modeler.IndexTypeIndex:
-			nq += fmt.Sprintf("\nCREATE INDEX IF NOT EXISTS %s ON %s (\"%s\");",
-				idxName, dc.QuoteStr(table.Name), strings.Join(index.Columns, `","`))
+			nq += fmt.Sprintf("\nCREATE INDEX IF NOT EXISTS %s ON %s (%s);",
+				dc.QuoteStr(idxName), dc.QuoteStr(table.Name), quoteColumns(index.Columns))
 
 		case modeler.IndexTypeUnique:
-			q += fmt.Sprintf("\nCONSTRAINT %s UNIQUE (\"%s\"),",
-				idxName, strings.Join(index.Columns, `","`))
+			q += fmt.Sprintf("\nCONSTRAINT %s UNIQUE (%s),",
+				dc.QuoteStr(idxName), quoteColumns(index.Columns))
 
 		default:
 			return errors.New("Invalid Index Type Add")

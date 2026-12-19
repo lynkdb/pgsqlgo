@@ -101,11 +101,11 @@ func TestIndexDel(t *testing.T) {
 		{
 			// TableSync creates unique indexes as table constraints
 			index: modeler.NewIndex(modeler.IndexTypeUnique, []string{"email"}),
-			sql:   `ALTER TABLE "uq_t" DROP CONSTRAINT IF EXISTS uq_t__email_uni; DROP INDEX IF EXISTS uq_t__email_uni`,
+			sql:   `ALTER TABLE "uq_t" DROP CONSTRAINT IF EXISTS "uq_t__email_uni"; DROP INDEX IF EXISTS "uq_t__email_uni"`,
 		},
 		{
 			index: modeler.NewIndex(modeler.IndexTypeIndex, []string{"email"}),
-			sql:   `ALTER TABLE "uq_t" DROP CONSTRAINT IF EXISTS uq_t__email_idx; DROP INDEX IF EXISTS uq_t__email_idx`,
+			sql:   `ALTER TABLE "uq_t" DROP CONSTRAINT IF EXISTS "uq_t__email_idx"; DROP INDEX IF EXISTS "uq_t__email_idx"`,
 		},
 		{
 			// a primary key is never dropped
@@ -136,7 +136,7 @@ func TestIndexSet(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := `ALTER TABLE "uq_t" DROP CONSTRAINT IF EXISTS uq_t__email_uni; DROP INDEX IF EXISTS uq_t__email_uni; CREATE UNIQUE INDEX uq_t__email_uni ON "uq_t" ("email")`
+	want := `ALTER TABLE "uq_t" DROP CONSTRAINT IF EXISTS "uq_t__email_uni"; DROP INDEX IF EXISTS "uq_t__email_uni"; CREATE UNIQUE INDEX "uq_t__email_uni" ON "uq_t" ("email")`
 	if got := db.last(); got != want {
 		t.Errorf("IndexSet: got %s, want %s", got, want)
 	}
@@ -394,5 +394,175 @@ func TestTableListPropagatesErrors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestIndexListUnquotesAndIgnoresTrailingClauses(t *testing.T) {
+
+	tests := []struct {
+		name      string
+		table     string
+		indexName string
+		indexDef  string
+		wantType  modeler.IndexType
+		wantCols  []string
+	}{
+		{
+			name:      "reserved keyword columns",
+			table:     "t",
+			indexName: "t__user_order_idx",
+			indexDef:  `CREATE INDEX t__user_order_idx ON public.t USING btree ("user", "order")`,
+			wantType:  modeler.IndexTypeIndex,
+			wantCols:  []string{"user", "order"},
+		},
+		{
+			name:      "mixed case columns",
+			table:     "t",
+			indexName: "t__userid_createdat_uni",
+			indexDef:  `CREATE UNIQUE INDEX t__userid_createdat_uni ON public.t USING btree ("userId", "createdAt")`,
+			wantType:  modeler.IndexTypeUnique,
+			wantCols:  []string{"userId", "createdAt"},
+		},
+		{
+			name:      "embedded double quote",
+			table:     "t",
+			indexName: `t__a"b_idx`,
+			indexDef:  `CREATE INDEX "t__a""b_idx" ON public.t USING btree ("a""b")`,
+			wantType:  modeler.IndexTypeIndex,
+			wantCols:  []string{`a"b`},
+		},
+		{
+			name:      "partial index ignores where clause",
+			table:     "t",
+			indexName: "t__email_idx",
+			indexDef:  `CREATE INDEX t__email_idx ON public.t USING btree (email) WHERE (active = true)`,
+			wantType:  modeler.IndexTypeIndex,
+			wantCols:  []string{"email"},
+		},
+		{
+			name:      "quoted table name with paren",
+			table:     "t(1)",
+			indexName: "t(1)__email_idx",
+			indexDef:  `CREATE INDEX "t(1)__email_idx" ON public."t(1)" USING btree ("email")`,
+			wantType:  modeler.IndexTypeIndex,
+			wantCols:  []string{"email"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			colRows := make([][]driver.Value, len(test.wantCols))
+			tbl := modeler.NewTable(test.table, "", "UTF8")
+			for i, c := range test.wantCols {
+				colRows[i] = []driver.Value{c, "YES", nil, "varchar", int64(64), nil, nil}
+				tbl.AddColumn(modeler.NewColumn(c, "varchar", "64", ""))
+			}
+			tbl.AddIndex(modeler.NewIndex(test.wantType, test.wantCols))
+
+			db, dc := newFakeConnector(
+				fakeRows{match: "table_type = 'BASE TABLE'", cols: []string{"table_name"}, vals: [][]driver.Value{{test.table}}},
+				fakeRows{match: "table_constraints", cols: []string{"column_name"}},
+				fakeRows{match: "pg_indexes", cols: []string{"indexname", "indexdef"}, vals: [][]driver.Value{
+					{test.indexName, test.indexDef},
+				}},
+				fakeRows{match: "INFORMATION_SCHEMA.columns", cols: auditColumnFields, vals: colRows},
+			)
+
+			idxs, err := dc.Modeler().IndexList(test.table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(idxs) != 1 {
+				t.Fatalf("indexes: got %d, want 1", len(idxs))
+			}
+			if idxs[0].Type != test.wantType {
+				t.Errorf("type: got %s, want %s", idxs[0].Type, test.wantType)
+			}
+			if len(idxs[0].Columns) != len(test.wantCols) {
+				t.Fatalf("cols: got %v, want %v", idxs[0].Columns, test.wantCols)
+			}
+			for i := range test.wantCols {
+				if idxs[0].Columns[i] != test.wantCols[i] {
+					t.Errorf("col %d: got %q, want %q", i, idxs[0].Columns[i], test.wantCols[i])
+				}
+			}
+
+			if err := dc.Modeler().SchemaSync(&modeler.Schema{Tables: []*modeler.Table{tbl}}); err != nil {
+				t.Fatal(err)
+			}
+			for _, stmt := range []string{"CREATE ", "ALTER ", "DROP "} {
+				if db.has(stmt) {
+					t.Errorf("unchanged schema issued %q: %v", stmt, db.stmts)
+				}
+			}
+		})
+	}
+}
+
+func TestSchemaSyncKeepsTruncatedIndexName(t *testing.T) {
+	cols := []string{
+		"tenant_identifier_column",
+		"organization_identifier_column",
+		"created_at_timestamp",
+	}
+	tbl := modeler.NewTable("events", "", "UTF8")
+	colRows := make([][]driver.Value, len(cols))
+	for i, c := range cols {
+		tbl.AddColumn(modeler.NewColumn(c, "int64", "", ""))
+		colRows[i] = []driver.Value{c, "YES", nil, "int8", nil, int64(64), int64(0)}
+	}
+	idx := modeler.NewIndex(modeler.IndexTypeUnique, cols)
+	tbl.AddIndex(idx)
+
+	fullName := idx.NameKey("events")
+	if len(fullName) <= pgIdentMaxBytes {
+		t.Fatalf("test setup error: index name length %d <= %d", len(fullName), pgIdentMaxBytes)
+	}
+	truncName := pgIdentTruncate(fullName)
+	indexDef := "CREATE UNIQUE INDEX " + truncName + " ON public.events USING btree (" + strings.Join(cols, ", ") + ")"
+
+	db, dc := newFakeConnector(
+		fakeRows{match: "table_type = 'BASE TABLE'", cols: []string{"table_name"}, vals: [][]driver.Value{{"events"}}},
+		fakeRows{match: "table_constraints", cols: []string{"column_name"}},
+		fakeRows{match: "pg_indexes", cols: []string{"indexname", "indexdef"}, vals: [][]driver.Value{
+			{truncName, indexDef},
+		}},
+		fakeRows{match: "INFORMATION_SCHEMA.columns", cols: auditColumnFields, vals: colRows},
+	)
+
+	if err := dc.Modeler().SchemaSync(&modeler.Schema{Tables: []*modeler.Table{tbl}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{"CREATE ", "ALTER ", "DROP "} {
+		if db.has(stmt) {
+			t.Errorf("unchanged truncated index issued %q: %v", stmt, db.stmts)
+		}
+	}
+}
+
+func TestModelerQuotesSpecialIdentifiersInDDL(t *testing.T) {
+	db, dc := newFakeConnector()
+
+	tbl := modeler.NewTable("my-table", "", "UTF8")
+	id := modeler.NewColumn("id", "int64", "", "")
+	id.IncrAble = true
+	tbl.AddColumn(id)
+	tbl.AddColumn(modeler.NewColumn(`a"b`, "varchar", "64", ""))
+	tbl.AddIndex(modeler.NewIndex(modeler.IndexTypeIndex, []string{`a"b`}))
+	tbl.AddIndex(modeler.NewIndex(modeler.IndexTypeUnique, []string{"id"}))
+
+	if err := dc.Modeler().TableSync(tbl); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{
+		`CREATE SEQUENCE IF NOT EXISTS "my-table__id_seq" START 1 INCREMENT BY 1;`,
+		`DEFAULT nextval('"my-table__id_seq"')`,
+		`CONSTRAINT "my-table__id_uni" UNIQUE ("id")`,
+		`CREATE INDEX IF NOT EXISTS "my-table__a""b_idx" ON "my-table" ("a""b");`,
+	} {
+		if !db.has(want) {
+			t.Errorf("missing %s in %v", want, db.stmts)
+		}
 	}
 }
