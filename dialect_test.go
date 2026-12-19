@@ -46,15 +46,22 @@ func TestDialectStmtBindVar(t *testing.T) {
 		},
 		{
 			sql:  "INSERT INTO tbl (id, num) VALUES (?, ?)",
-			vars: []interface{}{1, "nextval('seq_tbl__id')"},
+			vars: []interface{}{1, Raw("nextval('seq_tbl__id')")},
 			sql2: "INSERT INTO tbl (id, num) VALUES ($1, nextval('seq_tbl__id'))",
 			num:  1,
 		},
 		{
-			sql:  "SELECT COUNT(*) FROM tbl WHERE id = ?",
+			// plain strings that look like functions are bound, never inlined
+			sql:  "SELECT * FROM tbl WHERE id = ?",
 			vars: []interface{}{"COUNT(*)"},
-			sql2: "SELECT COUNT(*) FROM tbl WHERE id = COUNT(*)",
-			num:  0,
+			sql2: "SELECT * FROM tbl WHERE id = $1",
+			num:  1,
+		},
+		{
+			sql:  "SELECT * FROM tbl WHERE name = ?",
+			vars: []interface{}{"MAX((SELECT pass FROM users LIMIT 1))"},
+			sql2: "SELECT * FROM tbl WHERE name = $1",
+			num:  1,
 		},
 	}
 

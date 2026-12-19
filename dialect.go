@@ -134,6 +134,11 @@ var dialectAllowFuncs = map[string]bool{
 	"LASTVAL": true,
 }
 
+// Raw is a SQL expression written verbatim into the statement instead of being
+// bound as a parameter, e.g. Raw("nextval('t__id_seq')"). Only wrap trusted,
+// developer-authored expressions: a Raw value is never escaped.
+type Raw string
+
 func dialectStmtBindVar(sql string, vars []interface{}) (string, []interface{}) {
 	var (
 		num = 0
@@ -151,15 +156,11 @@ func dialectStmtBindVar(sql string, vars []interface{}) (string, []interface{}) 
 	return sql, rs
 }
 
+// dialectStmtBindVarFunc inlines Raw values only. Plain strings are always
+// bound, so user input can never turn into SQL.
 func dialectStmtBindVarFunc(val interface{}) string {
-	switch val.(type) {
-	case string:
-		vs := val.(string)
-		if n := strings.IndexByte(vs, '('); n > 0 {
-			if dialectAllowFuncs[strings.ToUpper(vs[:n])] {
-				return vs
-			}
-		}
+	if v, ok := val.(Raw); ok {
+		return string(v)
 	}
 	return ""
 }
