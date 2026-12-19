@@ -37,9 +37,10 @@ var filterOperators = map[string]string{
 }
 
 type filterItem struct {
-	exprs []string
-	args  []interface{}
-	isOr  bool
+	exprs   []string
+	args    []interface{}
+	isOr    bool
+	invalid bool
 }
 
 type Filter struct {
@@ -57,8 +58,13 @@ func (fr *Filter) Reset() lynktable.Filter {
 
 func (fr *Filter) And(expr string, args ...interface{}) lynktable.Filter {
 
-	if expr == "" || len(args) == 0 {
+	if fr == nil {
 		return nil
+	}
+
+	if expr == "" || len(args) == 0 {
+		fr.params = append(fr.params, filterItem{invalid: true})
+		return fr
 	}
 
 	fr.params = append(fr.params, filterItem{
@@ -71,8 +77,13 @@ func (fr *Filter) And(expr string, args ...interface{}) lynktable.Filter {
 
 func (fr *Filter) Or(expr string, args ...interface{}) lynktable.Filter {
 
-	if expr == "" || len(args) == 0 {
+	if fr == nil {
 		return nil
+	}
+
+	if expr == "" || len(args) == 0 {
+		fr.params = append(fr.params, filterItem{isOr: true, invalid: true})
+		return fr
 	}
 
 	fr.params = append(fr.params, filterItem{
@@ -94,25 +105,31 @@ func (fr *Filter) Parse() (where string, params []interface{}) {
 
 	for i, p := range fr.params {
 
-		operator := ""
+		if p.invalid {
+			conds[i] = "1 = ?"
+			params = append(params, 0)
+			continue
+		}
 
 		if len(p.exprs) == 1 {
-			p.exprs = append(p.exprs, "eq")
+			conds[i] = fmt.Sprintf("%s = ?", dialectQuoteStr(p.exprs[0]))
+			params = append(params, p.args[0])
+			continue
 		}
 
-		if v, ok := filterOperators[p.exprs[1]]; ok {
-			operator = v
+		operator, ok := filterOperators[p.exprs[1]]
+		if !ok {
+			// fail closed on unknown operators instead of silently matching with "="
+			conds[i] = "1 = ?"
+			params = append(params, 0)
+			continue
 		}
 
-		if operator == "" {
-			operator = "= ?"
-		}
+		if p.exprs[1] == "in" {
 
-		if p.exprs[1] == "in" && len(p.args) > 1 {
-
-			res := []string{}
-			for i := 0; i < len(p.args); i++ {
-				res = append(res, "?")
+			res := make([]string, len(p.args))
+			for j := range p.args {
+				res[j] = "?"
 			}
 
 			conds[i] = fmt.Sprintf("%s IN (%s)", dialectQuoteStr(p.exprs[0]), strings.Join(res, ","))

@@ -83,7 +83,7 @@ func (q *Queryer) Parse() (sql string, params []interface{}) {
 	}
 
 	frsql, ps := q.Where().Parse()
-	if len(ps) > 0 {
+	if len(ps) > 0 || strings.TrimSpace(frsql) != "" {
 		sql += "WHERE " + frsql + " "
 		params = ps
 	}

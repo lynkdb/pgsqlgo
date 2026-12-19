@@ -15,6 +15,7 @@
 package pgsqlgo
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -184,7 +185,7 @@ func TestFilterParse(t *testing.T) {
 		name   string
 		build  func() lynktable.Filter
 		where  string
-		params int
+		params []interface{}
 	}{
 		{
 			name: "and only",
@@ -192,7 +193,7 @@ func TestFilterParse(t *testing.T) {
 				return NewFilter().And("id", 1).And("name", "a")
 			},
 			where:  `"id" = ? AND "name" = ? `,
-			params: 2,
+			params: []interface{}{1, "a"},
 		},
 		{
 			name: "or chain keeps the and conditions",
@@ -200,7 +201,7 @@ func TestFilterParse(t *testing.T) {
 				return NewFilter().And("a", 1).Or("b", 2).And("c", 3)
 			},
 			where:  `("a" = ? OR "b" = ?) AND "c" = ? `,
-			params: 3,
+			params: []interface{}{1, 2, 3},
 		},
 		{
 			name: "long or chain",
@@ -208,7 +209,7 @@ func TestFilterParse(t *testing.T) {
 				return NewFilter().And("a", 1).And("b", 2).Or("c", 3).Or("d", 4).And("e", 5)
 			},
 			where:  `"a" = ? AND ("b" = ? OR "c" = ? OR "d" = ?) AND "e" = ? `,
-			params: 5,
+			params: []interface{}{1, 2, 3, 4, 5},
 		},
 		{
 			name: "operators",
@@ -216,7 +217,55 @@ func TestFilterParse(t *testing.T) {
 				return NewFilter().And("id", 1).And("name.like", "%a%").Or("state.in", 1, 2, 3)
 			},
 			where:  `"id" = ? AND ("name" LIKE ? OR "state" IN (?,?,?)) `,
-			params: 5,
+			params: []interface{}{1, "%a%", 1, 2, 3},
+		},
+		{
+			name: "empty in chained first does not panic",
+			build: func() lynktable.Filter {
+				return NewFilter().And("id.in").And("status", 1)
+			},
+			where:  `1 = ? AND "status" = ? `,
+			params: []interface{}{0, 1},
+		},
+		{
+			name: "empty in after tenant condition fails closed",
+			build: func() lynktable.Filter {
+				return NewFilter().And("tenant_id", 1).And("id.in")
+			},
+			where:  `"tenant_id" = ? AND 1 = ? `,
+			params: []interface{}{1, 0},
+		},
+		{
+			name: "empty in in or branch",
+			build: func() lynktable.Filter {
+				return NewFilter().And("a", 1).Or("id.in")
+			},
+			where:  `("a" = ? OR 1 = ?) `,
+			params: []interface{}{1, 0},
+		},
+		{
+			name: "empty expression does not return nil",
+			build: func() lynktable.Filter {
+				return NewFilter().And("", 1)
+			},
+			where:  `1 = ? `,
+			params: []interface{}{0},
+		},
+		{
+			name: "unknown operator fails closed",
+			build: func() lynktable.Filter {
+				return NewFilter().And("role.neq", "admin")
+			},
+			where:  `1 = ? `,
+			params: []interface{}{0},
+		},
+		{
+			name: "single arg in",
+			build: func() lynktable.Filter {
+				return NewFilter().And("id.in", 42)
+			},
+			where:  `"id" IN (?) `,
+			params: []interface{}{42},
 		},
 	}
 
@@ -228,8 +277,8 @@ func TestFilterParse(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", test.name, where, test.where)
 		}
 
-		if len(params) != test.params {
-			t.Errorf("%s: params: got %d, want %d", test.name, len(params), test.params)
+		if !reflect.DeepEqual(params, test.params) {
+			t.Errorf("%s: params: got %v, want %v", test.name, params, test.params)
 		}
 	}
 }
