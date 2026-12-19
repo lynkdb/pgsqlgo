@@ -218,38 +218,75 @@ func (dc *DialectModeler) columnTypeSql(col *modeler.Column) string {
 	return fmt.Sprintf(`%s %s`, dc.QuoteStr(col.Name), q)
 }
 
-// dialectDefaultFuncs are niladic functions accepted as a column DEFAULT
-// without quoting.
+// dialectDefaultFuncs are exact niladic function expressions accepted as a
+// column DEFAULT without quoting.
 var dialectDefaultFuncs = map[string]bool{
-	"now":               true,
+	"now()":             true,
 	"current_timestamp": true,
 	"current_date":      true,
 	"current_time":      true,
 	"localtimestamp":    true,
-	"gen_random_uuid":   true,
+	"gen_random_uuid()": true,
 }
 
-// columnDefaultSql renders the value of a DEFAULT clause for col: numbers,
-// booleans and known niladic functions are written as is, anything else as a
-// string literal. It returns "" when col has no default.
+// columnDefaultSql renders the value of a DEFAULT clause for col: validated
+// numbers, booleans and exact niladic functions are written as is, anything
+// else as a string literal. It returns "" when col has no default.
 func columnDefaultSql(col *modeler.Column) string {
 
 	v := strings.TrimSpace(col.Default)
 
-	if v == "" || v == "null" {
+	if v == "" || strings.EqualFold(v, "null") {
 		return ""
 	}
 
-	name := strings.ToLower(v)
-	if n := strings.IndexByte(name, '('); n > 0 {
-		name = name[:n]
-	}
-
-	if dialectDefaultFuncs[name] || col.IsNumber() || col.IsBool() {
+	if dialectDefaultFuncs[strings.ToLower(v)] {
 		return v
 	}
 
+	if col.IsBool() {
+		if strings.EqualFold(v, "true") || strings.EqualFold(v, "false") {
+			return strings.ToLower(v)
+		}
+	} else if col.IsInt() {
+		if isIntLiteral(v) {
+			return v
+		}
+	} else if col.IsNumber() {
+		if isNumericLiteral(v) {
+			return v
+		}
+	}
+
 	return "'" + strings.ReplaceAll(v, "'", "''") + "'"
+}
+
+func isIntLiteral(s string) bool {
+	digits := s
+	if strings.HasPrefix(digits, "-") {
+		digits = digits[1:]
+	}
+	if !isUnsignedInt(digits) {
+		return false
+	}
+	if _, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return true
+	}
+	_, err := strconv.ParseUint(s, 10, 64)
+	return err == nil
+}
+
+func isNumericLiteral(s string) bool {
+	if strings.HasPrefix(s, "-") {
+		s = s[1:]
+	}
+	if s == "" {
+		return false
+	}
+	if dot := strings.IndexByte(s, '.'); dot >= 0 {
+		return isUnsignedInt(s[:dot]) && isUnsignedInt(s[dot+1:])
+	}
+	return isUnsignedInt(s)
 }
 
 func (dc *DialectModeler) ColumnSync(tableName string, col *modeler.Column) error {

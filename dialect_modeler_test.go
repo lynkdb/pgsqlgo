@@ -148,14 +148,23 @@ func TestColumnDefaultSql(t *testing.T) {
 		out string
 	}{
 		{&modeler.Column{Type: "int64", Default: "0"}, "0"},
+		{&modeler.Column{Type: "int64", Default: "-1"}, "-1"},
+		{&modeler.Column{Type: "decimal", Default: "-12.34"}, "-12.34"},
 		{&modeler.Column{Type: "bool", Default: "false"}, "false"},
+		{&modeler.Column{Type: "bool", Default: "TRUE"}, "true"},
 		{&modeler.Column{Type: "datetime", Default: "now()"}, "now()"},
 		{&modeler.Column{Type: "datetime", Default: "CURRENT_TIMESTAMP"}, "CURRENT_TIMESTAMP"},
 		{&modeler.Column{Type: "varchar", Default: "it's"}, "'it''s'"},
 		{&modeler.Column{Type: "varchar", Default: ""}, ""},
 		{&modeler.Column{Type: "varchar", Default: "null"}, ""},
+		{&modeler.Column{Type: "varchar", Default: "NULL"}, ""},
 		// an unknown call is data, not SQL
 		{&modeler.Column{Type: "varchar", Default: "pg_sleep(10)"}, "'pg_sleep(10)'"},
+		// injection payloads must be quoted as string literals
+		{&modeler.Column{Type: "datetime", Default: "now(); DROP TABLE users; --"}, "'now(); DROP TABLE users; --'"},
+		{&modeler.Column{Type: "int64", Default: "0; DROP TABLE users; --"}, "'0; DROP TABLE users; --'"},
+		{&modeler.Column{Type: "bool", Default: "true; DROP TABLE users"}, "'true; DROP TABLE users'"},
+		{&modeler.Column{Type: "float64", Default: "NaN"}, "'NaN'"},
 	}
 
 	for _, test := range tests {
