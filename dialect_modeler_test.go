@@ -89,3 +89,53 @@ func TestSchemaSyncKeepsCompositeIndex(t *testing.T) {
 		}
 	}
 }
+
+func TestIndexDel(t *testing.T) {
+
+	tests := []struct {
+		index *modeler.Index
+		sql   string
+	}{
+		{
+			// TableSync creates unique indexes as table constraints
+			index: modeler.NewIndex(modeler.IndexTypeUnique, []string{"email"}),
+			sql:   `ALTER TABLE "uq_t" DROP CONSTRAINT IF EXISTS uq_t__email_uni; DROP INDEX IF EXISTS uq_t__email_uni`,
+		},
+		{
+			index: modeler.NewIndex(modeler.IndexTypeIndex, []string{"email"}),
+			sql:   `ALTER TABLE "uq_t" DROP CONSTRAINT IF EXISTS uq_t__email_idx; DROP INDEX IF EXISTS uq_t__email_idx`,
+		},
+		{
+			// a primary key is never dropped
+			index: modeler.NewIndex(modeler.IndexTypePrimaryKey, []string{"id"}),
+		},
+	}
+
+	for _, test := range tests {
+
+		db, dc := newFakeConnector()
+
+		if err := dc.Modeler().IndexDel("uq_t", test.index); err != nil {
+			t.Errorf("IndexDel %s: %v", test.index.Type, err)
+		}
+
+		if got := db.last(); got != test.sql {
+			t.Errorf("IndexDel %s: got %s, want %s", test.index.Type, got, test.sql)
+		}
+	}
+}
+
+func TestIndexSet(t *testing.T) {
+
+	db, dc := newFakeConnector()
+
+	index := modeler.NewIndex(modeler.IndexTypeUnique, []string{"email"})
+	if err := dc.Modeler().IndexSet("uq_t", index); err != nil {
+		t.Fatal(err)
+	}
+
+	want := `ALTER TABLE "uq_t" DROP CONSTRAINT IF EXISTS uq_t__email_uni; DROP INDEX IF EXISTS uq_t__email_uni; CREATE UNIQUE INDEX uq_t__email_uni ON "uq_t" ("email")`
+	if got := db.last(); got != want {
+		t.Errorf("IndexSet: got %s, want %s", got, want)
+	}
+}

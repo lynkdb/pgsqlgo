@@ -61,6 +61,13 @@ func (dc *DialectModeler) IndexSync(tableName string, index *modeler.Index) erro
 	return dc.base.Exec(q).Err()
 }
 
+// indexDropSQL removes an index whether it was created as a plain index or as
+// a UNIQUE constraint, whose backing index DROP INDEX alone refuses to drop.
+func (dc *DialectModeler) indexDropSQL(tableName, idxName string) string {
+	return fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT IF EXISTS %s; DROP INDEX IF EXISTS %s",
+		dc.QuoteStr(tableName), idxName, idxName)
+}
+
 func (dc *DialectModeler) IndexDel(tableName string, index *modeler.Index) error {
 
 	// PRIMARY KEY can be modified, can not be deleted
@@ -68,9 +75,7 @@ func (dc *DialectModeler) IndexDel(tableName string, index *modeler.Index) error
 		return nil
 	}
 
-	q := fmt.Sprintf("DROP INDEX %s", index.NameKey(tableName))
-
-	return dc.base.Exec(q).Err()
+	return dc.base.Exec(dc.indexDropSQL(tableName, index.NameKey(tableName))).Err()
 }
 
 func (dc *DialectModeler) IndexSet(tableName string, index *modeler.Index) error {
@@ -83,14 +88,14 @@ func (dc *DialectModeler) IndexSet(tableName string, index *modeler.Index) error
 	case modeler.IndexTypePrimaryKey:
 
 	case modeler.IndexTypeIndex:
-		q = fmt.Sprintf(`DROP INDEX %s; CREATE INDEX %s ON %s ("%s")`,
-			idxName, idxName, dc.QuoteStr(tableName),
-			strings.Join(index.Columns, `","`))
+		q = dc.indexDropSQL(tableName, idxName) +
+			fmt.Sprintf("; CREATE INDEX %s ON %s (\"%s\")",
+				idxName, dc.QuoteStr(tableName), strings.Join(index.Columns, `","`))
 
 	case modeler.IndexTypeUnique:
-		q = fmt.Sprintf(`DROP INDEX %s; CREATE UNIQUE INDEX %s ON %s ("%s")`,
-			idxName, idxName, dc.QuoteStr(tableName),
-			strings.Join(index.Columns, `","`))
+		q = dc.indexDropSQL(tableName, idxName) +
+			fmt.Sprintf("; CREATE UNIQUE INDEX %s ON %s (\"%s\")",
+				idxName, dc.QuoteStr(tableName), strings.Join(index.Columns, `","`))
 
 	default:
 		return errors.New("Invalid Index Type Set")
