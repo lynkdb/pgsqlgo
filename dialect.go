@@ -144,29 +144,198 @@ var dialectAllowFuncs = map[string]bool{
 type Raw string
 
 func dialectStmtBindVar(sql string, vars []interface{}) (string, []interface{}) {
+	if len(vars) == 0 {
+		return sql, nil
+	}
+
 	var (
-		num = 0
-		rs  []interface{}
+		b      strings.Builder
+		num    = 0
+		varIdx = 0
+		rs     = make([]interface{}, 0, len(vars))
 	)
-	for _, v := range vars {
-		if vf := dialectStmtBindVarFunc(v); vf != "" {
-			sql = strings.Replace(sql, "?", vf, 1)
-		} else {
-			num += 1
-			sql = strings.Replace(sql, "?", "$"+strconv.Itoa(num), 1)
+	b.Grow(len(sql) + len(vars))
+
+	for i := 0; i < len(sql); {
+		c := sql[i]
+
+		switch c {
+		case '\'':
+			isEscape := isEscapeStringPrefix(sql, i)
+			b.WriteByte(c)
+			i++
+			for i < len(sql) {
+				ch := sql[i]
+				b.WriteByte(ch)
+				i++
+				if isEscape && ch == '\\' && i < len(sql) {
+					b.WriteByte(sql[i])
+					i++
+					continue
+				}
+				if ch == '\'' {
+					if i < len(sql) && sql[i] == '\'' {
+						b.WriteByte(sql[i])
+						i++
+						continue
+					}
+					break
+				}
+			}
+
+		case '"':
+			b.WriteByte(c)
+			i++
+			for i < len(sql) {
+				ch := sql[i]
+				b.WriteByte(ch)
+				i++
+				if ch == '"' {
+					if i < len(sql) && sql[i] == '"' {
+						b.WriteByte(sql[i])
+						i++
+						continue
+					}
+					break
+				}
+			}
+
+		case '-':
+			if i+1 < len(sql) && sql[i+1] == '-' {
+				end := strings.IndexByte(sql[i+2:], '\n')
+				if end < 0 {
+					b.WriteString(sql[i:])
+					i = len(sql)
+				} else {
+					next := i + 2 + end + 1
+					b.WriteString(sql[i:next])
+					i = next
+				}
+			} else {
+				b.WriteByte(c)
+				i++
+			}
+
+		case '/':
+			if i+1 < len(sql) && sql[i+1] == '*' {
+				b.WriteString("/*")
+				i += 2
+				depth := 1
+				for i < len(sql) && depth > 0 {
+					if i+1 < len(sql) && sql[i] == '/' && sql[i+1] == '*' {
+						b.WriteString("/*")
+						i += 2
+						depth++
+					} else if i+1 < len(sql) && sql[i] == '*' && sql[i+1] == '/' {
+						b.WriteString("*/")
+						i += 2
+						depth--
+					} else {
+						b.WriteByte(sql[i])
+						i++
+					}
+				}
+			} else {
+				b.WriteByte(c)
+				i++
+			}
+
+		case '$':
+			if tag, ok := matchDollarQuoteTag(sql[i:]); ok {
+				b.WriteString(tag)
+				i += len(tag)
+				end := strings.Index(sql[i:], tag)
+				if end < 0 {
+					b.WriteString(sql[i:])
+					i = len(sql)
+				} else {
+					next := i + end + len(tag)
+					b.WriteString(sql[i:next])
+					i = next
+				}
+			} else {
+				b.WriteByte(c)
+				i++
+			}
+
+		case '?':
+			if i+1 < len(sql) && (sql[i+1] == '|' || sql[i+1] == '&') {
+				b.WriteString(sql[i : i+2])
+				i += 2
+			} else if i+1 < len(sql) && sql[i+1] == '?' {
+				// unescape doubled question mark for the JSONB key-exists operator
+				b.WriteByte('?')
+				i += 2
+			} else if varIdx < len(vars) {
+				v := vars[varIdx]
+				varIdx++
+				if raw, ok := v.(Raw); ok {
+					b.WriteString(string(raw))
+				} else {
+					num++
+					b.WriteByte('$')
+					b.WriteString(strconv.Itoa(num))
+					rs = append(rs, v)
+				}
+				i++
+			} else {
+				b.WriteByte(c)
+				i++
+			}
+
+		default:
+			b.WriteByte(c)
+			i++
+		}
+	}
+
+	// preserve compatibility with queries that already use native $1 placeholders
+	for _, v := range vars[varIdx:] {
+		if _, ok := v.(Raw); !ok {
 			rs = append(rs, v)
 		}
 	}
-	return sql, rs
+
+	return b.String(), rs
 }
 
-// dialectStmtBindVarFunc inlines Raw values only. Plain strings are always
-// bound, so user input can never turn into SQL.
-func dialectStmtBindVarFunc(val interface{}) string {
-	if v, ok := val.(Raw); ok {
-		return string(v)
+func isEscapeStringPrefix(sql string, quoteIdx int) bool {
+	if quoteIdx == 0 {
+		return false
 	}
-	return ""
+	prev := sql[quoteIdx-1]
+	if prev != 'e' && prev != 'E' {
+		return false
+	}
+	if quoteIdx == 1 {
+		return true
+	}
+	p := sql[quoteIdx-2]
+	isIdentChar := (p >= 'a' && p <= 'z') || (p >= 'A' && p <= 'Z') || (p >= '0' && p <= '9') || p == '_' || p == '$'
+	return !isIdentChar
+}
+
+func matchDollarQuoteTag(s string) (string, bool) {
+	if len(s) < 2 || s[0] != '$' {
+		return "", false
+	}
+	if s[1] == '$' {
+		return "$$", true
+	}
+	c := s[1]
+	if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
+		return "", false
+	}
+	for i := 2; i < len(s); i++ {
+		ch := s[i]
+		if ch == '$' {
+			return s[:i+1], true
+		}
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_') {
+			return "", false
+		}
+	}
+	return "", false
 }
 
 func dialectQuoteStr(name string) string {

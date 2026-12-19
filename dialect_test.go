@@ -64,6 +64,56 @@ func TestDialectStmtBindVar(t *testing.T) {
 			sql2: "SELECT * FROM tbl WHERE name = $1",
 			num:  1,
 		},
+		{
+			sql:  "SELECT * FROM tbl WHERE url = 'https://a.com?x=1' AND note = 'it''s?' AND id = ?",
+			vars: []interface{}{1},
+			sql2: "SELECT * FROM tbl WHERE url = 'https://a.com?x=1' AND note = 'it''s?' AND id = $1",
+			num:  1,
+		},
+		{
+			sql:  "SELECT * FROM tbl WHERE note = E'a\\'?b' AND id = ?",
+			vars: []interface{}{1},
+			sql2: "SELECT * FROM tbl WHERE note = E'a\\'?b' AND id = $1",
+			num:  1,
+		},
+		{
+			sql:  `SELECT "is_ok?" FROM tbl WHERE "a""?" = ?`,
+			vars: []interface{}{true},
+			sql2: `SELECT "is_ok?" FROM tbl WHERE "a""?" = $1`,
+			num:  1,
+		},
+		{
+			sql:  "SELECT * FROM tbl WHERE doc ?| ? AND doc ?& ? AND doc ?? 'k' AND id = ?",
+			vars: []interface{}{[]string{"a"}, []string{"b"}, 1},
+			sql2: "SELECT * FROM tbl WHERE doc ?| $1 AND doc ?& $2 AND doc ? 'k' AND id = $3",
+			num:  3,
+		},
+		{
+			// inlined Raw expressions must not be rescanned for later placeholders
+			sql:  "SELECT * FROM tbl WHERE ? AND id = ?",
+			vars: []interface{}{Raw("doc ? 'k'"), 7},
+			sql2: "SELECT * FROM tbl WHERE doc ? 'k' AND id = $1",
+			num:  1,
+		},
+		{
+			// empty Raw is inlined as empty, not bound
+			sql:  "SELECT * FROM tbl WHERE 1=1 ? AND id = ?",
+			vars: []interface{}{Raw(""), 7},
+			sql2: "SELECT * FROM tbl WHERE 1=1  AND id = $1",
+			num:  1,
+		},
+		{
+			sql:  "SELECT * FROM tbl -- what?\n/* nested /* ? */ comment ? */ WHERE body = $$dollar?quote$$ AND id = ?",
+			vars: []interface{}{9},
+			sql2: "SELECT * FROM tbl -- what?\n/* nested /* ? */ comment ? */ WHERE body = $$dollar?quote$$ AND id = $1",
+			num:  1,
+		},
+		{
+			sql:  "SELECT * FROM tbl WHERE id = $1",
+			vars: []interface{}{42},
+			sql2: "SELECT * FROM tbl WHERE id = $1",
+			num:  1,
+		},
 	}
 
 	for i, test := range tests {
