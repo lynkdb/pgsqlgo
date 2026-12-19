@@ -205,7 +205,7 @@ func (dc *DialectModeler) columnTypeSql(col *modeler.Column) string {
 
 	q := dialectColumnTypeFmt(col)
 
-	if !col.IncrAble && col.NotNullAble {
+	if col.NotNullAble {
 		q += " NOT NULL"
 	}
 
@@ -283,12 +283,19 @@ func (dc *DialectModeler) ColumnDel(tableName string, col *modeler.Column) error
 	return dc.base.Exec(q).Err()
 }
 
+// ColumnSet alters an existing column to match col. NOT NULL is only ever
+// added, never dropped, since PostgreSQL refuses it on a primary key column.
 func (dc *DialectModeler) ColumnSet(tableName string, col *modeler.Column) error {
 
 	col.Fix()
 
 	q := fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s TYPE %s;`,
 		dc.QuoteStr(tableName), dc.QuoteStr(col.Name), dialectColumnTypeFmt(col))
+
+	if col.NotNullAble {
+		q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET NOT NULL;`,
+			dc.QuoteStr(tableName), dc.QuoteStr(col.Name))
+	}
 
 	if col.IncrAble {
 
@@ -302,21 +309,14 @@ func (dc *DialectModeler) ColumnSet(tableName string, col *modeler.Column) error
 		q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET DEFAULT nextval('%s');`,
 			dc.QuoteStr(tableName), dc.QuoteStr(col.Name), seqName)
 
+	} else if d := columnDefaultSql(col); d != "" {
+		q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s;`,
+			dc.QuoteStr(tableName), dc.QuoteStr(col.Name), d)
+
 	} else {
-
-		if col.NotNullAble {
-			q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET NOT NULL;`,
-				dc.QuoteStr(tableName), dc.QuoteStr(col.Name))
-		}
-
 		// a column without a default drops a stale one, so the sync converges
-		if d := columnDefaultSql(col); d != "" {
-			q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s;`,
-				dc.QuoteStr(tableName), dc.QuoteStr(col.Name), d)
-		} else {
-			q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s DROP DEFAULT;`,
-				dc.QuoteStr(tableName), dc.QuoteStr(col.Name))
-		}
+		q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s DROP DEFAULT;`,
+			dc.QuoteStr(tableName), dc.QuoteStr(col.Name))
 	}
 
 	return dc.base.Exec(q).Err()
@@ -432,12 +432,6 @@ func parseColumn(rs lynktable.Result) *modeler.Column {
 		col.Length = fmt.Sprintf("%d,%d", numeric_p, numeric_s)
 	}
 
-	// numeric and serial columns are implicitly NOT NULL in the catalogs,
-	// reset it to avoid churn on schema sync
-	if col.IsNumber() {
-		col.NotNullAble = false
-	}
-
 	if col.Default != "" {
 
 		if n := strings.Index(col.Default, "::"); n > 0 {
@@ -455,7 +449,9 @@ func parseColumn(rs lynktable.Result) *modeler.Column {
 					col.Default = ""
 				}
 			}
-		} else if col.IsChar() || col.Type == "json" || col.Type == "bytes" {
+		} else if col.IsChar() || col.IsBool() ||
+			col.Type == "json" || col.Type == "bytes" ||
+			col.Type == "date" || col.Type == "datetime" {
 
 		} else {
 			col.Default = ""
@@ -465,6 +461,47 @@ func parseColumn(rs lynktable.Result) *modeler.Column {
 	col.Fix()
 
 	return col
+}
+
+// primaryKeyColumns returns the columns of the table primary key, if any.
+func primaryKeyColumns(table *modeler.Table) []string {
+	for _, idx := range table.Indexes {
+		if idx.Type == modeler.IndexTypePrimaryKey {
+			return idx.Columns
+		}
+	}
+	return nil
+}
+
+// columnChanged reports whether the catalog column cur must be altered to
+// match col. Both sides are compared as normalized copies, so type aliases
+// such as uint32 and int64 (both bigint) or "VARCHAR" and varchar are equal,
+// and a primary key column counts as NOT NULL whatever the schema declares.
+func columnChanged(col, cur *modeler.Column, pkey []string) bool {
+
+	col, cur = columnNorm(col, pkey), columnNorm(cur, pkey)
+
+	if dialectColumnTypeFmt(col) != dialectColumnTypeFmt(cur) ||
+		col.NotNullAble != cur.NotNullAble ||
+		col.IncrAble != cur.IncrAble {
+		return true
+	}
+
+	// an auto-increment column carries its sequence default implicitly
+	return !col.IncrAble && columnDefaultSql(col) != columnDefaultSql(cur)
+}
+
+// columnNorm returns a normalized copy of col, the original is left untouched.
+func columnNorm(col *modeler.Column, pkey []string) *modeler.Column {
+
+	c := *col
+	c.Fix()
+
+	if slices.Contains(pkey, c.Name) {
+		c.NotNullAble = true
+	}
+
+	return &c
 }
 
 func (dc *DialectModeler) TableSync(table *modeler.Table) error {
@@ -616,6 +653,8 @@ func (dc *DialectModeler) SchemaSync(newds *modeler.Schema) error {
 		}
 
 		// Column
+		pkey := primaryKeyColumns(curTable)
+
 		for _, newcol := range newTable.Columns {
 
 			var (
@@ -629,20 +668,10 @@ func (dc *DialectModeler) SchemaSync(newds *modeler.Schema) error {
 					continue
 				}
 
-				newcol.Fix()
-				curcol.Fix()
-
 				colExist = true
+				colChange = columnChanged(newcol, curcol, pkey)
 
-				if newcol.Type != curcol.Type ||
-					newcol.Length != curcol.Length ||
-					newcol.NotNullAble != curcol.NotNullAble ||
-					newcol.IncrAble != curcol.IncrAble ||
-					newcol.Default != curcol.Default {
-					colChange = true
-
-					break
-				}
+				break
 			}
 
 			if !colExist {

@@ -190,3 +190,150 @@ func TestColumnDefaultsInDDL(t *testing.T) {
 		t.Errorf("ColumnSet: got %s", db.last())
 	}
 }
+
+var auditColumnFields = []string{
+	"column_name", "is_nullable", "column_default", "udt_name",
+	"character_maximum_length", "numeric_precision", "numeric_scale",
+}
+
+// what INFORMATION_SCHEMA.columns reports for a table created from auditTableRtT
+func auditColumnsRtT() [][]driver.Value {
+	return [][]driver.Value{
+		{"id", "NO", "nextval('rt_t__id_seq'::regclass)", "int8", nil, int64(64), int64(0)},
+		{"n", "NO", "0", "int8", nil, int64(64), int64(0)},
+		{"flag", "YES", "true", "bool", nil, nil, nil},
+		{"ts", "YES", "now()", "timestamptz", nil, nil, nil},
+		{"email", "YES", nil, "varchar", int64(128), nil, nil},
+		{"amt", "YES", nil, "numeric", nil, int64(12), int64(4)},
+		{"u", "YES", nil, "int8", nil, int64(64), int64(0)},
+		{"legacy", "YES", nil, "varchar", int64(64), nil, nil},
+	}
+}
+
+func auditCatalogRtT() []fakeRows {
+	return []fakeRows{
+		{match: "table_type = 'BASE TABLE'", cols: []string{"table_name"}, vals: [][]driver.Value{{"rt_t"}}},
+		{match: "table_constraints", cols: []string{"column_name"}, vals: [][]driver.Value{{"id"}}},
+		{match: "pg_indexes", cols: []string{"indexname", "indexdef"}},
+		{match: "INFORMATION_SCHEMA.columns", cols: auditColumnFields, vals: auditColumnsRtT()},
+	}
+}
+
+// auditTableRtT mixes NOT NULL numbers, bool and function defaults, type
+// aliases and the legacy "string" type, all created by TableSync.
+func auditTableRtT() *modeler.Table {
+
+	tbl := modeler.NewTable("rt_t", "", "UTF8")
+
+	id := modeler.NewColumn("id", "int64", "", "")
+	id.IncrAble = true
+	tbl.AddColumn(id)
+
+	n := modeler.NewColumn("n", "int64", "", "0")
+	n.NotNullAble = true
+	tbl.AddColumn(n)
+
+	tbl.AddColumn(modeler.NewColumn("flag", "bool", "", "true"))
+	tbl.AddColumn(modeler.NewColumn("ts", "datetime", "", "now()"))
+	tbl.AddColumn(modeler.NewColumn("email", modeler.ColumnType_Varchar, "128", ""))
+	tbl.AddColumn(modeler.NewColumn("amt", "decimal", "12,4", ""))
+	tbl.AddColumn(modeler.NewColumn("u", "uint32", "", ""))
+	tbl.AddColumn(modeler.NewColumn("legacy", "string", "64", ""))
+
+	tbl.AddIndex(modeler.NewIndex(modeler.IndexTypePrimaryKey, []string{"id"}))
+
+	return tbl
+}
+
+func TestColumnList(t *testing.T) {
+
+	_, dc := newFakeConnector(fakeRows{
+		match: "INFORMATION_SCHEMA.columns", cols: auditColumnFields, vals: auditColumnsRtT(),
+	})
+
+	cols, err := dc.Modeler().ColumnList("rt_t")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name     string
+		typ      string
+		length   string
+		notNull  bool
+		incr     bool
+		default_ string
+	}{
+		{"id", "int64", "", true, true, ""},
+		{"n", "int64", "", true, false, "0"},
+		{"flag", "bool", "", false, false, "true"},
+		{"ts", "datetime", "", false, false, "now()"},
+		{"email", "varchar", "128", false, false, ""},
+		{"amt", "decimal", "12,4", false, false, ""},
+		{"u", "int64", "", false, false, ""},
+		{"legacy", "varchar", "64", false, false, ""},
+	}
+
+	if len(cols) != len(tests) {
+		t.Fatalf("columns: got %d, want %d", len(cols), len(tests))
+	}
+
+	for i, test := range tests {
+		c := cols[i]
+		if c.Name != test.name || c.Type != test.typ || c.Length != test.length ||
+			c.NotNullAble != test.notNull || c.IncrAble != test.incr || c.Default != test.default_ {
+			t.Errorf("column %d: got %+v, want %+v", i, *c, test)
+		}
+	}
+}
+
+// A table already matching the schema, with every column flavor that used
+// to churn, must sync without any DDL.
+func TestSchemaSyncUnchangedSchemaIsNoop(t *testing.T) {
+
+	db, dc := newFakeConnector(auditCatalogRtT()...)
+
+	if err := dc.Modeler().SchemaSync(&modeler.Schema{Tables: []*modeler.Table{auditTableRtT()}}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, stmt := range []string{"ALTER TABLE", "CREATE TABLE", "CREATE INDEX", "DROP INDEX", "CREATE SEQUENCE"} {
+		if db.has(stmt) {
+			t.Errorf("unchanged schema issued %q: %v", stmt, db.stmts)
+		}
+	}
+}
+
+// A real difference must still be detected and written out.
+func TestSchemaSyncDetectsChanges(t *testing.T) {
+
+	db, dc := newFakeConnector(auditCatalogRtT()...)
+
+	tbl := auditTableRtT()
+
+	for _, c := range tbl.Columns {
+		switch c.Name {
+		case "n":
+			c.Default = "1" // default changed
+		case "email":
+			c.Length = "255" // length changed
+		}
+	}
+
+	if err := dc.Modeler().SchemaSync(&modeler.Schema{Tables: []*modeler.Table{tbl}}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{
+		`ALTER TABLE "rt_t" ALTER COLUMN "n" TYPE bigint;ALTER TABLE "rt_t" ALTER COLUMN "n" SET NOT NULL;ALTER TABLE "rt_t" ALTER COLUMN "n" SET DEFAULT 1;`,
+		`ALTER TABLE "rt_t" ALTER COLUMN "email" TYPE varchar(255);`,
+	} {
+		if !db.has(want) {
+			t.Errorf("missing %s in %v", want, db.stmts)
+		}
+	}
+
+	if db.has(`ALTER TABLE "rt_t" ALTER COLUMN "flag"`) || db.has(`ALTER TABLE "rt_t" ALTER COLUMN "ts"`) {
+		t.Errorf("unchanged columns were altered: %v", db.stmts)
+	}
+}
