@@ -171,13 +171,16 @@ func TestFilterParse(t *testing.T) {
 func TestQueryerParse(t *testing.T) {
 
 	q := NewQueryer()
-	q.Select("id, name").From("tbl").Order("id DESC").Offset(10).Limit(20)
+	q.Select("id, name").From("tbl").Group("id").Order("id DESC").Offset(10).Limit(20)
 	q.Where().And("id.ge", 100)
 
 	sql, params := q.Parse()
 
 	if !strings.HasPrefix(sql, `SELECT "id","name" FROM tbl `) {
 		t.Errorf("sql: got %s", sql)
+	}
+	if !strings.Contains(sql, "GROUP BY id ORDER BY id DESC ") {
+		t.Errorf("group must precede order: got %s", sql)
 	}
 	if !strings.Contains(sql, "OFFSET ? LIMIT ?") {
 		t.Errorf("sql: got %s", sql)

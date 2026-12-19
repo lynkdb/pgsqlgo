@@ -88,12 +88,12 @@ func (q *Queryer) Parse() (sql string, params []interface{}) {
 		params = ps
 	}
 
-	if len(q.order) > 0 {
-		sql += "ORDER BY " + q.order + " "
-	}
-
 	if len(q.group) > 0 {
 		sql += "GROUP BY " + q.group + " "
+	}
+
+	if len(q.order) > 0 {
+		sql += "ORDER BY " + q.order + " "
 	}
 
 	if q.offset > 0 {
