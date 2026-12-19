@@ -132,7 +132,11 @@ func (fr *Filter) Parse() (where string, params []interface{}) {
 				res[j] = "?"
 			}
 
-			conds[i] = fmt.Sprintf("%s IN (%s)", dialectQuoteStr(p.exprs[0]), strings.Join(res, ","))
+			conds[i] = fmt.Sprintf(
+				"%s IN (%s)",
+				dialectQuoteStr(p.exprs[0]),
+				strings.Join(res, ","),
+			)
 			params = append(params, p.args...)
 
 		} else {

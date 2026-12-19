@@ -311,7 +311,9 @@ func isEscapeStringPrefix(sql string, quoteIdx int) bool {
 		return true
 	}
 	p := sql[quoteIdx-2]
-	isIdentChar := (p >= 'a' && p <= 'z') || (p >= 'A' && p <= 'Z') || (p >= '0' && p <= '9') || p == '_' || p == '$'
+	isIdentChar := (p >= 'a' && p <= 'z') || (p >= 'A' && p <= 'Z') || (p >= '0' && p <= '9') ||
+		p == '_' ||
+		p == '$'
 	return !isIdentChar
 }
 
@@ -424,7 +426,11 @@ func isUnsignedInt(s string) bool {
 
 // quoteIdent quotes an identifier, doubling any embedded quote character.
 func quoteIdent(name string) string {
-	return dialectQuote + strings.ReplaceAll(name, dialectQuote, dialectQuote+dialectQuote) + dialectQuote
+	return dialectQuote + strings.ReplaceAll(
+		name,
+		dialectQuote,
+		dialectQuote+dialectQuote,
+	) + dialectQuote
 }
 
 type Dialect struct {

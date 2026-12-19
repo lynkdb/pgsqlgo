@@ -35,9 +35,21 @@ func TestNewConfig(t *testing.T) {
 	}{
 		{
 			name: "tcp without port",
-			opts: map[string]string{"host": "db.local", "user": "u", "pass": "secret", "dbname": "d"},
-			want: connConfig{Host: "db.local", Port: 5432, User: "u", Password: "secret", Database: "d",
-				SSLMode: "disable", ConnectTimeout: dialectConnectTimeout},
+			opts: map[string]string{
+				"host":   "db.local",
+				"user":   "u",
+				"pass":   "secret",
+				"dbname": "d",
+			},
+			want: connConfig{
+				Host:           "db.local",
+				Port:           5432,
+				User:           "u",
+				Password:       "secret",
+				Database:       "d",
+				SSLMode:        "disable",
+				ConnectTimeout: dialectConnectTimeout,
+			},
 		},
 		{
 			// an empty password used to swallow the dbname token in the DSN
@@ -48,9 +60,21 @@ func TestNewConfig(t *testing.T) {
 		},
 		{
 			name: "password with spaces",
-			opts: map[string]string{"host": "db.local", "user": "u", "pass": "two words", "dbname": "d"},
-			want: connConfig{Host: "db.local", Port: 5432, User: "u", Password: "two words", Database: "d",
-				SSLMode: "disable", ConnectTimeout: dialectConnectTimeout},
+			opts: map[string]string{
+				"host":   "db.local",
+				"user":   "u",
+				"pass":   "two words",
+				"dbname": "d",
+			},
+			want: connConfig{
+				Host:           "db.local",
+				Port:           5432,
+				User:           "u",
+				Password:       "two words",
+				Database:       "d",
+				SSLMode:        "disable",
+				ConnectTimeout: dialectConnectTimeout,
+			},
 		},
 		{
 			name: "socket with port",
@@ -60,8 +84,19 @@ func TestNewConfig(t *testing.T) {
 		},
 		{
 			name: "sslmode and connect_timeout",
-			opts: map[string]string{"host": "db.local", "user": "u", "sslmode": "require", "connect_timeout": "2"},
-			want: connConfig{Host: "db.local", Port: 5432, User: "u", SSLMode: "require", ConnectTimeout: 2 * time.Second},
+			opts: map[string]string{
+				"host":            "db.local",
+				"user":            "u",
+				"sslmode":         "require",
+				"connect_timeout": "2",
+			},
+			want: connConfig{
+				Host:           "db.local",
+				Port:           5432,
+				User:           "u",
+				SSLMode:        "require",
+				ConnectTimeout: 2 * time.Second,
+			},
 		},
 		{
 			name:    "no host",
@@ -120,8 +155,13 @@ func TestConnConfigDSN(t *testing.T) {
 	}{
 		{
 			name: "defaults",
-			opts: map[string]string{"host": "db.local", "user": "u", "pass": "secret", "dbname": "d"},
-			dsn:  `host='db.local' port=5432 user='u' password='secret' dbname='d' sslmode=disable connect_timeout=5`,
+			opts: map[string]string{
+				"host":   "db.local",
+				"user":   "u",
+				"pass":   "secret",
+				"dbname": "d",
+			},
+			dsn: `host='db.local' port=5432 user='u' password='secret' dbname='d' sslmode=disable connect_timeout=5`,
 		},
 		{
 			name: "empty password",
@@ -165,8 +205,16 @@ func TestConnConfigDSN(t *testing.T) {
 			pgxCfg.User != cfg.User || pgxCfg.Password != cfg.Password ||
 			pgxCfg.Database != cfg.Database || pgxCfg.ConnectTimeout != cfg.ConnectTimeout ||
 			(pgxCfg.TLSConfig == nil) != (cfg.SSLMode == "disable") {
-			t.Errorf("%s: parsed as host=%q port=%d user=%q dbname=%q timeout=%s tls=%v",
-				test.name, pgxCfg.Host, pgxCfg.Port, pgxCfg.User, pgxCfg.Database, pgxCfg.ConnectTimeout, pgxCfg.TLSConfig != nil)
+			t.Errorf(
+				"%s: parsed as host=%q port=%d user=%q dbname=%q timeout=%s tls=%v",
+				test.name,
+				pgxCfg.Host,
+				pgxCfg.Port,
+				pgxCfg.User,
+				pgxCfg.Database,
+				pgxCfg.ConnectTimeout,
+				pgxCfg.TLSConfig != nil,
+			)
 		}
 	}
 }
@@ -176,7 +224,9 @@ func TestConnConfigDSN(t *testing.T) {
 func TestNewConnectorParseError(t *testing.T) {
 
 	// pgx refuses a NUL byte in any value
-	_, err := NewConnector(map[string]string{"host": "db\x00local", "user": "u", "pass": "p'w", "dbname": "d"})
+	_, err := NewConnector(
+		map[string]string{"host": "db\x00local", "user": "u", "pass": "p'w", "dbname": "d"},
+	)
 	if err == nil {
 		t.Fatal("expected an error")
 	}

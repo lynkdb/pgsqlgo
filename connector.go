@@ -150,10 +150,16 @@ func newConfig(opts map[string]string) (connConfig, error) {
 // string, the only input pgx.ParseConfig accepts.
 func (cfg connConfig) dsn() string {
 
-	return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s connect_timeout=%d",
-		dsnQuote(cfg.Host), cfg.Port,
-		dsnQuote(cfg.User), dsnQuote(cfg.Password), dsnQuote(cfg.Database),
-		cfg.SSLMode, int(cfg.ConnectTimeout/time.Second))
+	return fmt.Sprintf(
+		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s connect_timeout=%d",
+		dsnQuote(cfg.Host),
+		cfg.Port,
+		dsnQuote(cfg.User),
+		dsnQuote(cfg.Password),
+		dsnQuote(cfg.Database),
+		cfg.SSLMode,
+		int(cfg.ConnectTimeout/time.Second),
+	)
 }
 
 // dsnQuote writes value as a single-quoted keyword/value literal, in which a
@@ -184,7 +190,11 @@ func newDialect(db *sql.DB, dbName string) *Dialect {
 // Upsert inserts a row, or on conflict of the given keys updates the
 // row columns from the EXCLUDED row (INSERT ... ON CONFLICT DO UPDATE).
 // A key that is already part of the row is bound once.
-func (dc *Dialect) Upsert(tableName string, item map[string]any, keys map[string]any) lynktable.Result {
+func (dc *Dialect) Upsert(
+	tableName string,
+	item map[string]any,
+	keys map[string]any,
+) lynktable.Result {
 
 	if len(item) == 0 || len(keys) == 0 {
 		return lynktable.NewResult(nil, errors.New("invalid args"))

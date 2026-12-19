@@ -34,7 +34,11 @@ const (
 // catalog answers for a database already holding ci_t with the composite index
 func auditCatalogCiT() []fakeRows {
 	return []fakeRows{
-		{match: "table_type = 'BASE TABLE'", cols: []string{"table_name"}, vals: [][]driver.Value{{"ci_t"}}},
+		{
+			match: "table_type = 'BASE TABLE'",
+			cols:  []string{"table_name"},
+			vals:  [][]driver.Value{{"ci_t"}},
+		},
 		{match: "table_constraints", cols: []string{"column_name"}},
 		{match: "pg_indexes", cols: []string{"indexname", "indexdef"}, vals: [][]driver.Value{
 			{auditCompositeIdx, auditCompositeDef},
@@ -81,7 +85,8 @@ func TestSchemaSyncKeepsCompositeIndex(t *testing.T) {
 
 	db, dc := newFakeConnector(auditCatalogCiT()...)
 
-	if err := dc.Modeler().SchemaSync(&modeler.Schema{Tables: []*modeler.Table{auditTableCiT()}}); err != nil {
+	if err := dc.Modeler().
+		SchemaSync(&modeler.Schema{Tables: []*modeler.Table{auditTableCiT()}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -162,15 +167,30 @@ func TestColumnDefaultSql(t *testing.T) {
 		// an unknown call is data, not SQL
 		{&modeler.Column{Type: "varchar", Default: "pg_sleep(10)"}, "'pg_sleep(10)'"},
 		// injection payloads must be quoted as string literals
-		{&modeler.Column{Type: "datetime", Default: "now(); DROP TABLE users; --"}, "'now(); DROP TABLE users; --'"},
-		{&modeler.Column{Type: "int64", Default: "0; DROP TABLE users; --"}, "'0; DROP TABLE users; --'"},
-		{&modeler.Column{Type: "bool", Default: "true; DROP TABLE users"}, "'true; DROP TABLE users'"},
+		{
+			&modeler.Column{Type: "datetime", Default: "now(); DROP TABLE users; --"},
+			"'now(); DROP TABLE users; --'",
+		},
+		{
+			&modeler.Column{Type: "int64", Default: "0; DROP TABLE users; --"},
+			"'0; DROP TABLE users; --'",
+		},
+		{
+			&modeler.Column{Type: "bool", Default: "true; DROP TABLE users"},
+			"'true; DROP TABLE users'",
+		},
 		{&modeler.Column{Type: "float64", Default: "NaN"}, "'NaN'"},
 	}
 
 	for _, test := range tests {
 		if out := columnDefaultSql(test.col); out != test.out {
-			t.Errorf("default %q on %s: got %s, want %s", test.col.Default, test.col.Type, out, test.out)
+			t.Errorf(
+				"default %q on %s: got %s, want %s",
+				test.col.Default,
+				test.col.Type,
+				out,
+				test.out,
+			)
 		}
 	}
 }
@@ -192,7 +212,8 @@ func TestColumnDefaultsInDDL(t *testing.T) {
 	}
 
 	// a cleared default is dropped so the column converges
-	if err := dc.Modeler().ColumnSet("ts_t", modeler.NewColumn("ts", "datetime", "", "")); err != nil {
+	if err := dc.Modeler().
+		ColumnSet("ts_t", modeler.NewColumn("ts", "datetime", "", "")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -222,7 +243,11 @@ func auditColumnsRtT() [][]driver.Value {
 
 func auditCatalogRtT() []fakeRows {
 	return []fakeRows{
-		{match: "table_type = 'BASE TABLE'", cols: []string{"table_name"}, vals: [][]driver.Value{{"rt_t"}}},
+		{
+			match: "table_type = 'BASE TABLE'",
+			cols:  []string{"table_name"},
+			vals:  [][]driver.Value{{"rt_t"}},
+		},
 		{match: "table_constraints", cols: []string{"column_name"}, vals: [][]driver.Value{{"id"}}},
 		{match: "pg_indexes", cols: []string{"indexname", "indexdef"}},
 		{match: "INFORMATION_SCHEMA.columns", cols: auditColumnFields, vals: auditColumnsRtT()},
@@ -303,7 +328,8 @@ func TestSchemaSyncUnchangedSchemaIsNoop(t *testing.T) {
 
 	db, dc := newFakeConnector(auditCatalogRtT()...)
 
-	if err := dc.Modeler().SchemaSync(&modeler.Schema{Tables: []*modeler.Table{auditTableRtT()}}); err != nil {
+	if err := dc.Modeler().
+		SchemaSync(&modeler.Schema{Tables: []*modeler.Table{auditTableRtT()}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -343,7 +369,8 @@ func TestSchemaSyncDetectsChanges(t *testing.T) {
 		}
 	}
 
-	if db.has(`ALTER TABLE "rt_t" ALTER COLUMN "flag"`) || db.has(`ALTER TABLE "rt_t" ALTER COLUMN "ts"`) {
+	if db.has(`ALTER TABLE "rt_t" ALTER COLUMN "flag"`) ||
+		db.has(`ALTER TABLE "rt_t" ALTER COLUMN "ts"`) {
 		t.Errorf("unchanged columns were altered: %v", db.stmts)
 	}
 }
@@ -384,7 +411,11 @@ func TestTableListPropagatesErrors(t *testing.T) {
 				t.Fatalf("TableList error: got %v, want %v", err, wantErr)
 			}
 
-			if err := dc.Modeler().SchemaSync(&modeler.Schema{Tables: []*modeler.Table{auditTableCiT()}}); !errors.Is(err, wantErr) {
+			if err := dc.Modeler().
+				SchemaSync(&modeler.Schema{Tables: []*modeler.Table{auditTableCiT()}}); !errors.Is(
+				err,
+				wantErr,
+			) {
 				t.Fatalf("SchemaSync error: got %v, want %v", err, wantErr)
 			}
 
@@ -460,12 +491,24 @@ func TestIndexListUnquotesAndIgnoresTrailingClauses(t *testing.T) {
 			tbl.AddIndex(modeler.NewIndex(test.wantType, test.wantCols))
 
 			db, dc := newFakeConnector(
-				fakeRows{match: "table_type = 'BASE TABLE'", cols: []string{"table_name"}, vals: [][]driver.Value{{test.table}}},
+				fakeRows{
+					match: "table_type = 'BASE TABLE'",
+					cols:  []string{"table_name"},
+					vals:  [][]driver.Value{{test.table}},
+				},
 				fakeRows{match: "table_constraints", cols: []string{"column_name"}},
-				fakeRows{match: "pg_indexes", cols: []string{"indexname", "indexdef"}, vals: [][]driver.Value{
-					{test.indexName, test.indexDef},
-				}},
-				fakeRows{match: "INFORMATION_SCHEMA.columns", cols: auditColumnFields, vals: colRows},
+				fakeRows{
+					match: "pg_indexes",
+					cols:  []string{"indexname", "indexdef"},
+					vals: [][]driver.Value{
+						{test.indexName, test.indexDef},
+					},
+				},
+				fakeRows{
+					match: "INFORMATION_SCHEMA.columns",
+					cols:  auditColumnFields,
+					vals:  colRows,
+				},
 			)
 
 			idxs, err := dc.Modeler().IndexList(test.table)
@@ -487,7 +530,8 @@ func TestIndexListUnquotesAndIgnoresTrailingClauses(t *testing.T) {
 				}
 			}
 
-			if err := dc.Modeler().SchemaSync(&modeler.Schema{Tables: []*modeler.Table{tbl}}); err != nil {
+			if err := dc.Modeler().
+				SchemaSync(&modeler.Schema{Tables: []*modeler.Table{tbl}}); err != nil {
 				t.Fatal(err)
 			}
 			for _, stmt := range []string{"CREATE ", "ALTER ", "DROP "} {
@@ -519,14 +563,25 @@ func TestSchemaSyncKeepsTruncatedIndexName(t *testing.T) {
 		t.Fatalf("test setup error: index name length %d <= %d", len(fullName), pgIdentMaxBytes)
 	}
 	truncName := pgIdentTruncate(fullName)
-	indexDef := "CREATE UNIQUE INDEX " + truncName + " ON public.events USING btree (" + strings.Join(cols, ", ") + ")"
+	indexDef := "CREATE UNIQUE INDEX " + truncName + " ON public.events USING btree (" + strings.Join(
+		cols,
+		", ",
+	) + ")"
 
 	db, dc := newFakeConnector(
-		fakeRows{match: "table_type = 'BASE TABLE'", cols: []string{"table_name"}, vals: [][]driver.Value{{"events"}}},
+		fakeRows{
+			match: "table_type = 'BASE TABLE'",
+			cols:  []string{"table_name"},
+			vals:  [][]driver.Value{{"events"}},
+		},
 		fakeRows{match: "table_constraints", cols: []string{"column_name"}},
-		fakeRows{match: "pg_indexes", cols: []string{"indexname", "indexdef"}, vals: [][]driver.Value{
-			{truncName, indexDef},
-		}},
+		fakeRows{
+			match: "pg_indexes",
+			cols:  []string{"indexname", "indexdef"},
+			vals: [][]driver.Value{
+				{truncName, indexDef},
+			},
+		},
 		fakeRows{match: "INFORMATION_SCHEMA.columns", cols: auditColumnFields, vals: colRows},
 	)
 

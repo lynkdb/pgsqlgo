@@ -176,7 +176,10 @@ func (dc *DialectModeler) IndexList(tableName string) ([]*modeler.Index, error) 
 			strings.HasPrefix(indexName, strings.ToLower(tableName)+"__") {
 			// PostgreSQL silently truncates identifiers longer than 63 bytes,
 			// which can drop the trailing "_idx" or "_uni" suffix.
-			if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(indexDef)), "CREATE UNIQUE INDEX ") {
+			if strings.HasPrefix(
+				strings.ToUpper(strings.TrimSpace(indexDef)),
+				"CREATE UNIQUE INDEX ",
+			) {
 				indexType = modeler.IndexTypeUnique
 			} else {
 				indexType = modeler.IndexTypeIndex
@@ -427,7 +430,11 @@ func (dc *DialectModeler) ColumnSet(tableName string, col *modeler.Column) error
 
 // columnSet alters an existing column to match col. When isPrimaryKey is true,
 // NOT NULL is never dropped because PostgreSQL forbids nullable primary keys.
-func (dc *DialectModeler) columnSet(tableName string, col *modeler.Column, isPrimaryKey bool) error {
+func (dc *DialectModeler) columnSet(
+	tableName string,
+	col *modeler.Column,
+	isPrimaryKey bool,
+) error {
 
 	c := *col
 	c.Fix()
@@ -437,7 +444,12 @@ func (dc *DialectModeler) columnSet(tableName string, col *modeler.Column, isPri
 
 	// drop the old default first so ALTER TYPE cannot fail casting it
 	q := fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s DROP DEFAULT;`, tbl, colName)
-	q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s TYPE %s;`, tbl, colName, dialectColumnTypeFmt(&c))
+	q += fmt.Sprintf(
+		`ALTER TABLE %s ALTER COLUMN %s TYPE %s;`,
+		tbl,
+		colName,
+		dialectColumnTypeFmt(&c),
+	)
 
 	if c.NotNullAble {
 		q += fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET NOT NULL;`, tbl, colName)
@@ -663,7 +675,10 @@ func (dc *DialectModeler) TableSync(table *modeler.Table) error {
 		seqName := table.Name + "__" + col.Name + "_seq"
 
 		if col.IncrAble {
-			pq += fmt.Sprintf("CREATE SEQUENCE IF NOT EXISTS %s START 1 INCREMENT BY 1;\n", dc.QuoteStr(seqName))
+			pq += fmt.Sprintf(
+				"CREATE SEQUENCE IF NOT EXISTS %s START 1 INCREMENT BY 1;\n",
+				dc.QuoteStr(seqName),
+			)
 		}
 
 		q += fmt.Sprintf("\n%s", dc.columnTypeSql(col))
@@ -827,7 +842,11 @@ func (dc *DialectModeler) SchemaSync(newds *modeler.Schema) error {
 			}
 
 			if colChange {
-				if err := dc.columnSet(newTable.Name, newcol, slices.Contains(pkey, newcol.Name)); err != nil {
+				if err := dc.columnSet(
+					newTable.Name,
+					newcol,
+					slices.Contains(pkey, newcol.Name),
+				); err != nil {
 					return err
 				}
 			}
