@@ -56,10 +56,13 @@ func NewConnector(opts map[string]string) (lynktable.Connector, error) {
 		return nil, err
 	}
 
-	base, err := lynktable.NewBase(db)
-	if err != nil {
-		return nil, err
-	}
+	return newDialect(db, opts["dbname"]), nil
+}
+
+// newDialect wraps a *sql.DB with the PostgreSQL dialect hooks.
+func newDialect(db *sql.DB, dbName string) *Dialect {
+
+	base, _ := lynktable.NewBase(db) // never fails
 	base.BindVar = dialectStmtBindVar
 	base.QuoteStr = dialectQuoteStr
 
@@ -69,8 +72,8 @@ func NewConnector(opts map[string]string) (lynktable.Connector, error) {
 
 	return &Dialect{
 		Base:   base,
-		dbName: opts["dbname"],
-	}, nil
+		dbName: dbName,
+	}
 }
 
 // Upsert inserts a row, or on conflict of the given keys updates the
